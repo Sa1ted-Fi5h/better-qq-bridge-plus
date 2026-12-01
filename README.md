@@ -74,7 +74,7 @@ QQ Bridge Plus 把一台真实登录的 QQ 账号接到 DeepSeek Harness（下�
 | 组件 | 要求 | 说明 |
 |---|---|---|
 | 操作系统 | Windows 11 x64 | 唯一实机验证过的平台。macOS / Linux 没上过真机，自动发现端点只对 Windows 生效 |
-| Node.js | `>= 22.13.0` | `package.json` 的 `engines` 写的就是这个。npm 跟着 Node 一起来 |
+| Node.js | `24.22.1 或更高` | SnowLuma 2.4.2 要求 ^24.22.1 或 >=26.12.1；npm 跟着 Node 一起来。npm 跟着 Node 一起来 |
 | DSH | Desktop 0.2.1-rc.2 和 0.2.2-rc5 | 不支持 0.20；0.2.1 的改动之后没再跑 0.20 的回归 |
 | QQ 网关 | SnowLuma 或 NeroNet（OneBot v11） | 二选一；要开 OneBot 的 HTTP 服务端和 WebSocket 服务端，默认 3000 / 3001。用官方发布的 win-x64 包 |
 | 可选 | 7-Zip / Bandizip | 下 zip 发布包时需要。Windows 自带解压对中文文件名支持很差，容易乱码 |
@@ -85,7 +85,7 @@ QQ Bridge Plus 把一台真实登录的 QQ 账号接到 DeepSeek Harness（下�
 
 以下命令都在 PowerShell 里跑，路径按自己的改。
 
-1. 装 Node.js 22.13.0 或更高，确认可用：
+1. 装 Node.js 24.22.1 或更高（SnowLuma 2.4.2 要求 ^24.22.1 或 >=26.12.1），确认可用：
 
    ```powershell
    node --version

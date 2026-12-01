@@ -2,7 +2,7 @@
 
 这份文档说明：哪些环境**真的验证过**，哪些只是"没测"，以及跑在别的平台上要注意什么。发布任何版本前都应该更新这里。
 
-最后更新：2026-12-01（1.0.0 发布）
+最后更新：2026-12-01（1.0.0 发布；Node 与网关口径对齐 INSTALL）
 
 ## 已验证的环境
 
@@ -10,8 +10,8 @@
 |---|---|
 | 操作系统 | Windows 11 x64（实机验证） |
 | DSH | **Desktop 0.2.1-rc.2**（实机探测三轮：`qq-chat-v2` / `qq-chat` / `standard`，各 17 项通过） |
-| Node.js | **>= 22.13.0**（`package.json` 的 `engines` 声明） |
-| QQ 网关 | SnowLuma 或 NeroNet（OneBot v11，WebSocket）。SnowLuma 实机验证 1.14.x；NeroNet 协议兼容但未实测 |
+| Node.js | **24.22.1 或更高**（SnowLuma 2.4.2 要求 ^24.22.1 或 >=26.12.1；`package.json` engines 同步为 >=24.22.1） |
+| QQ 网关 | SnowLuma 或 NeroNet（OneBot v11，WebSocket）。SnowLuma 实机验证 2.4.2（XingYunStar 存档版）；NeroNet 协议兼容但未实测 |
 | 真实 QQ 收发 | 私聊、群聊、@ / 昵称 / 关键词 / 指定发言人唤醒、图片接收、语音与表情发送，均已在真实账号上验证 |
 
 自动化门禁（实机验证）：
@@ -31,7 +31,7 @@ npm run privacy-scan                          ✅ 未发现敏感信息
 |---|---|
 | DSH 0.20 | 上一轮通过过用户验收，**本轮 0.2.1 改动后未重新完整回归**。发布说明必须写明"仅 0.2.1-rc.2 已验" |
 | Linux / macOS | **完全没有实机验证**。已知代码路径会在非 Windows 上跳过桌面端点自动发现（`process.platform !== 'win32'`），需要显式配置端点 |
-| 其它 OneBot v11 网关（NeroNet、NapCat 等） | 协议上应当可用，但没有实测；SnowLuma 特有的能力（表情、语音回读）不保证 |
+| 其它 OneBot v11 网关（NapCat 等） | 协议上应当可用，但没有实测；SnowLuma 特有的能力（表情、语音回读）不保证 |
 | 干净的新机器 | 只做了"隔离 `DSH_HOME` 演练"，没有在第二台物理机 / 全新系统上走过完整安装 |
 
 ## 平台差异（重要）
