@@ -2275,9 +2275,10 @@ button:active:not(:disabled) {
       <div class="row" style="margin-top:8px">
         <button id="ttsSave">保存语音合成设置</button>
         <button id="ttsTest" class="small">测试合成</button>
+        <button id="ttsPlayTest" class="small">播放测试音频</button>
         <span class="meta" id="ttsMsg"></span>
       </div>
-      <div class="meta">保存后立即生效（不用重启桥接）；第一次启用后需重启 DSH，MCP 工具清单里才会出现 <code>qq_say</code>。测试合成只生成音频、不发送。</div>
+      <div class="meta">保存后立即生效（不用重启桥接）；第一次启用后需重启 DSH，MCP 工具清单里才会出现 <code>qq_say</code>。测试合成只生成音频、不发送，点「播放测试音频」可试听最近一次的合成结果。</div>
       </div></details>
 <details class="settings-group"><summary>长语音后端（Drama3，哄睡用；长文本自动走这里，短句仍走上面的 GPT-SoVITS）</summary><div class="settings-content">
       <div class="meta" id="d3Status">加载中…</div>
@@ -4482,10 +4483,30 @@ async function testTts() {
   }
 }
 
+// 播放「测试合成」留下的那份音频（后端保留一份、下次测试覆盖）。
+// 关键：play() 必须在点击手势内同步调用。先 await fetch 会让手势的"瞬态激活"过期，被浏览器拦截；
+// 所以直接用 <audio src> 指向带 token 的接口，让浏览器自己加载，play() 同步发起。
+let _ttsTestPlayer = null;
+function playTtsTestAudio() {
+  try {
+    const token = encodeURIComponent(localStorage.getItem('consoleToken') || '');
+    if (!_ttsTestPlayer) {
+      _ttsTestPlayer = new Audio();
+      _ttsTestPlayer.preload = 'auto';
+    }
+    const audio = _ttsTestPlayer;
+    audio.src = '/api/socialV2/tts-test-audio?token=' + token + '&t=' + Date.now();
+    audio.onended = () => {};
+    audio.onerror = () => ttsMsg('还没有测试音频，先点「测试合成」', false);
+    audio.play().catch(() => ttsMsg('浏览器拦了播放，再点一次「播放测试音频」', false));
+  } catch (e) { ttsMsg('播放失败：' + (e?.message ?? e), false); }
+}
+
 document.getElementById('ttsSave')?.addEventListener('click', () => {
   saveTts().then(() => ttsMsg('已保存', true)).catch((error) => ttsMsg(error?.message ?? String(error), false));
 });
 document.getElementById('ttsTest')?.addEventListener('click', () => { testTts(); });
+document.getElementById('ttsPlayTest')?.addEventListener('click', () => { playTtsTestAudio(); });
 document.getElementById('ttsSeedRoll')?.addEventListener('click', () => {
   const el = document.getElementById('ttsSeed');
   if (el) { el.value = String(Math.floor(Math.random() * 2147483647)); el.focus(); }

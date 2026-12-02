@@ -112,6 +112,8 @@ const directedAtAiPolicy = isDirectedAtAi;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const STATE_DIR = path.join(ROOT, 'state');
+// 控制台「测试合成」留一份最新音频供试听：下次测试覆盖这一份，不随临时文件清理。
+const TTS_TEST_AUDIO_FILE = path.join(STATE_DIR, 'tts', 'test-latest.wav');
 const STATE_FILE = path.join(STATE_DIR, 'sessions.json');
 const ROLE_STATE_FILE = path.join(STATE_DIR, 'current-role.json');
 const SLANG_FILE = path.join(STATE_DIR, 'slang.json');
@@ -9387,6 +9389,17 @@ function normalizeScreenConfigForUi(raw) {
           }
           return;
         }
+        // 控制台「测试合成」试听：取最近一次测试留下的那份音频（下次测试会覆盖）。
+        if (req.method === 'GET' && url.pathname === '/api/socialV2/tts-test-audio') {
+          try {
+            const buf = fs.readFileSync(TTS_TEST_AUDIO_FILE);
+            res.writeHead(200, { 'content-type': 'audio/wav', 'cache-control': 'no-store', ...SECURITY_HEADERS });
+            res.end(buf);
+          } catch {
+            sendJson({ ok: false, error: '还没有测试音频，请先点「测试合成」' }, 404);
+          }
+          return;
+        }
         if (req.method === 'POST' && url.pathname === '/api/socialV2/tts-test') {
           const body = await readBody().catch(() => ({}));
           let made = null;
@@ -9396,6 +9409,11 @@ function normalizeScreenConfigForUi(raw) {
               '',
               { speed: body?.speed, force: true, backend: body?.backend },
             );
+            // 留一份到固定路径供「播放测试音频」按钮试听，覆盖上一次；临时文件仍照常清理。
+            try {
+              fs.mkdirSync(path.dirname(TTS_TEST_AUDIO_FILE), { recursive: true });
+              fs.copyFileSync(made.file, TTS_TEST_AUDIO_FILE);
+            } catch (copyErr) { log('[tts] 保存测试音频供试听失败：' + (copyErr?.message || copyErr)); }
             sendJson({ ok: true, bytes: made.bytes, ms: made.ms, file: path.basename(made.file), text: made.text });
           } catch (error) {
             sendJson({ ok: false, error: error?.message ?? String(error) }, 502);

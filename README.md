@@ -177,7 +177,7 @@ QQ Bridge Plus 把一台真实登录的 QQ 账号接到 DeepSeek Harness（下�
 ### 语音合成 `qq_say`（GPT-SoVITS）
 
 - GPT-SoVITS 需要自己部署和配置（本项目不附带）：本地起服务 `python api_v2.py -a 127.0.0.1 -p 9880`，参考音频 3~10 秒、单人、无 BGM，`prompt_text` 与音频逐字一致效果最好。
-- 控制台「语音合成」面板可以配好这几样：服务地址（默认 `http://127.0.0.1:9880`）和接口路径、参考音频路径（GPT-SoVITS 所在机器上的本地路径）、参考音频里说的那句话（`prompt_text`）、文本语言、语速、单次最大字数、超时、是否保留合成文件；下面还有 `topK` / `topP` / `temperature` / `repetitionPenalty` / `fragmentInterval`、随机种子（🎲 可摇一个再固定）、每分钟/每小时发语音条限流。改完点「保存语音合成设置」，用「测试合成」先听一句再决定。
+- 控制台「语音合成」面板可以配好这几样：服务地址（默认 `http://127.0.0.1:9880`）和接口路径、参考音频路径（GPT-SoVITS 所在机器上的本地路径）、参考音频里说的那句话（`prompt_text`）、文本语言、语速、单次最大字数、超时、是否保留合成文件（勾上会把每次合成的 wav 都留在 `state/tts/` 不删、越攒越多，默认不勾即发完就删）；下面还有 `topK` / `topP` / `temperature` / `repetitionPenalty` / `fragmentInterval`、随机种子（🎲 可摇一个再固定）、每分钟/每小时发语音条限流。改完点「保存语音合成设置」，用「测试合成」生成一句、再点旁边的「播放测试音频」试听——它只留最近这一份（下次测试覆盖），不影响正常发语音。
 - 三处开关都要开：`socialV2.voice.enabled` → `socialV2.tts.enabled`（面板里的「启用语音合成」）→ `socialV2.tools.ttsVoice`（「工具开关」里的 `qq_say`）；少一个工具都不注册。
 - 自然度提升顺序：①参考音频（干净人声、情绪贴近、prompt_text 逐字对应）②语速 0.95~1.05 ③temperature 0.8~1.0 + top_p 0.6~0.8。跨语言会音素错乱：`textLang` 与 `promptLang` 不一致时桥接自动忽略 `prompt_text` 退回 zero-shot，日志会写 `[tts] 参考音频语言(...)与合成语言(...)不同`。QQ 语音条是 SILK 压缩，别追求高采样率。
 - `qq_say` 需要重启 DSH 才会出现在 AI 的工具清单里。
