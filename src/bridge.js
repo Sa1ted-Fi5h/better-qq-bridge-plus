@@ -1419,7 +1419,7 @@ async function main() {
     sendChain = sendChain.then(async () => {
       try {
         if (assertSendAllowed) assertSendAllowed();
-        // 语音条比图片大、要过一次 SILK 转码；长语音（Drama3）文件大，给 180s 预算，
+        // 语音条比图片大、要过一次 SILK 转码，给 180s 预算，
         // 免得还在转码就被 60s 掐断（文本/图片共用同一 sendChain，会自然排队不插队）。
         const httpUrl = String(cfg.snowluma?.httpUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
         const action = kind === 'private' ? 'send_private_msg' : 'send_group_msg';
@@ -1642,150 +1642,6 @@ async function main() {
     } finally { ttsWatcherBusy = false; }
   }
   setInterval(() => { ttsIdleTick().catch(() => {}); }, 120000).unref?.();
-  // ---- Drama3 长语音合成（哄睡用）：短句仍走 GPT-SoVITS，长文本走 Drama3 ----
-  // 服务托管与 GSV 对齐：按需拉起 / 空闲压工作集 / 空闲退出。
-  // 配置在 socialV2.ttsDrama3：autoStart（默认 true）、idleExitMinutes（默认 15，0=只压不退出）。
-  const DRAMA_CTL_SCRIPT = path.join(ROOT, 'scripts', 'drama3-service.ps1');
-  let drama3LastUsedAt = Date.now();
-  let drama3WatcherBusy = false;
-  function drama3Config() { return (cfg.socialV2?.ttsDrama3 || {}); }
-  function drama3Port() {
-    try { return Number(new URL(String(drama3Config().baseUrl || 'http://127.0.0.1:8879')).port) || 8879; } catch { return 8879; }
-  }
-  function drama3Managed() {
-    return drama3Config().enabled === true && drama3Config().autoStart !== false && fs.existsSync(DRAMA_CTL_SCRIPT);
-  }
-  function drama3IdleExitMinutes() {
-    const n = Number(drama3Config().idleExitMinutes);
-    return Number.isFinite(n) && n >= 0 ? n : 15;
-  }
-  function drama3Ctl(action, timeoutMs = 30000) {
-    return new Promise((resolve) => {
-      try {
-        execFile('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', DRAMA_CTL_SCRIPT, '-Action', action, '-Port', String(drama3Port())], { timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
-          resolve({ ok: !err, out: String(stdout || '').trim(), err: err ? String(err.message || err) : String(stderr || '').trim() });
-        });
-      } catch (e) { resolve({ ok: false, out: '', err: String((e && e.message) || e) }); }
-    });
-  }
-  async function drama3Probe(timeoutMs = 2000) {
-    try {
-      const r = await fetch(String(drama3Config().baseUrl || 'http://127.0.0.1:8879').replace(/\/+$/, '') + '/api/jobs', { signal: AbortSignal.timeout(timeoutMs) });
-      return r.ok;
-    } catch { return false; }
-  }
-  async function ensureDrama3Service() {
-    if (!drama3Managed()) return false;
-    if (await drama3Probe()) { drama3LastUsedAt = Date.now(); return true; }
-    log('[tts/drama3] 服务没在跑，按需拉起（首次加载模型约 1-2 分钟）');
-    const r = await drama3Ctl('start', 280000);
-    if (!r.ok || /^(error|start-timeout)/.test(r.out)) { log('[tts/drama3] 拉起失败：' + (r.out || r.err || '未知错误')); return false; }
-    log('[tts/drama3] 服务已就绪：' + r.out);
-    drama3LastUsedAt = Date.now();
-    return true;
-  }
-  async function drama3IdleTick() {
-    if (drama3WatcherBusy || !drama3Managed()) return;
-    const idleMin = (Date.now() - drama3LastUsedAt) / 60000;
-    if (idleMin < 5) return;
-    drama3WatcherBusy = true;
-    try {
-      if (!(await drama3Probe())) return;
-      const exitMin = drama3IdleExitMinutes();
-      if (exitMin > 0 && idleMin >= exitMin) {
-        const r = await drama3Ctl('stop', 15000);
-        log('[tts/drama3] 空闲 ' + Math.round(idleMin) + ' 分钟，退出服务：' + (r.out || r.err || 'done'));
-        drama3LastUsedAt = Date.now();
-        return;
-      }
-      const r = await drama3Ctl('prune', 20000);
-      if (r.ok) log('[tts/drama3] 空闲 ' + Math.round(idleMin) + ' 分钟，压工作集：' + r.out);
-    } finally { drama3WatcherBusy = false; }
-  }
-  setInterval(() => { drama3IdleTick().catch(() => {}); }, 120000).unref?.();
-  async function synthesizeDrama3Audio(text, key = '', opts = {}) {
-    const d3 = drama3Config();
-    if (d3.enabled !== true) throw new Error('Drama3 长语音未启用（socialV2.tts.drama3.enabled=false）');
-    const base = String(d3.baseUrl || 'http://127.0.0.1:8879').trim().replace(/\/+$/, '');
-    if (!(await drama3Probe())) {
-      if (!(await ensureDrama3Service())) throw new Error('Drama3 服务未启动且自动拉起失败（' + base + '）');
-    } else { drama3LastUsedAt = Date.now(); }
-    const refAudioPath = String(d3.refAudioPath || '').trim();
-    if (!refAudioPath || !fs.existsSync(refAudioPath)) throw new Error('Drama3 参考音频不存在：' + refAudioPath);
-    const refText = String(d3.refText || '你好，我是机器人。今晚有点累，早点休息吧。');
-    const direction = String(d3.direction || '像夜里对亲近的人倾诉，语速偏慢，句间留白，情绪自然起伏。标准中文普通话，无日语口音。');
-    const startedAt = Date.now();
-    // 1) 上传参考音频（FormData 用 node 内置 Blob）
-    let uploadId = '';
-    try {
-      const bytes = fs.readFileSync(refAudioPath);
-      const form = new FormData();
-      form.append('audio', new Blob([bytes], { type: 'audio/wav' }), path.basename(refAudioPath));
-      const up = await fetch(base + '/api/reference-audio', { method: 'POST', body: form, signal: AbortSignal.timeout(30000) });
-      if (!up.ok) throw new Error('HTTP ' + up.status);
-      const uj = await up.json();
-      uploadId = String(uj.id || '');
-    } catch (e) { throw new Error('Drama3 上传参考音频失败：' + (e?.message || e)); }
-    if (!uploadId) throw new Error('Drama3 上传参考音频未返回 id');
-    // 2) 提交生成任务
-    const payload = {
-      mode: 'tts',
-      text: String(text ?? ''),
-      direction,
-      automatic_length: true,
-      silence_retry: true,
-      voice_bindings: [{ id: uploadId, text: refText, speaker: 0 }],
-    };
-    let jobId = '';
-    try {
-      const jr = await fetch(base + '/api/jobs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), signal: AbortSignal.timeout(30000) });
-      if (!jr.ok) throw new Error('HTTP ' + jr.status + ' ' + (await jr.text().catch(() => '')).slice(0, 160));
-      jobId = String((await jr.json()).id || '');
-    } catch (e) { throw new Error('Drama3 提交任务失败：' + (e?.message || e)); }
-    if (!jobId) throw new Error('Drama3 提交任务未返回 id');
-    log('[tts/drama3] 长语音任务已提交：' + jobId);
-    // 3) 轮询等待完成
-    const timeoutMs = Math.max(60000, Number(d3.pollTimeoutMs) || 600000);
-    const deadline = Date.now() + timeoutMs;
-    let resultPath = '';
-    while (Date.now() < deadline) {
-      await new Promise((res) => setTimeout(res, 5000));
-      try {
-        // 不用 AbortSignal.timeout：长时间轮询里它会在 undici 解析器上触发 assert(!this.paused) 致命断言；
-        // 总体超时已由外层 deadline 兜底，这里裸 fetch 即可。
-        const jr = await fetch(base + '/api/jobs/' + jobId);
-        if (!jr.ok) continue;
-        const j = await jr.json();
-        if (j.status === 'complete') { resultPath = String(j.output || ''); break; }
-        if (j.status === 'error' || j.status === 'cancelled') throw new Error('Drama3 任务' + j.status + '：' + String(j.error || ''));
-      } catch (e) { if (/任务(error|cancelled)/.test(e?.message || '')) throw e; /* 网络抖动继续轮询 */ }
-    }
-    if (!resultPath) throw new Error('Drama3 任务超时（' + Math.round(timeoutMs / 1000) + '秒）未产出音频');
-    // 搬家兜底：Drama3 有时仍返回旧路径（如 Program Files\Drama3-Studio\Drama3 Windows NVIDIA），
-    // 替换成配置的 studioDir 前缀再找。
-    const studioDir = String(d3.studioDir || '').trim().replace(/\\+$/, '');
-    if (studioDir && !fs.existsSync(resultPath)) {
-      // 取结果路径里 ui_data 及其后的尾部，拼到新 studioDir 下
-      const m = resultPath.match(/(ui_data[\\/].+)$/);
-      if (m) {
-        const redirected = path.join(studioDir, m[1]);
-        if (fs.existsSync(redirected)) {
-          log('[tts/drama3] 结果路径重定向：' + resultPath + ' → ' + redirected);
-          resultPath = redirected;
-        }
-      }
-    }
-    if (!fs.existsSync(resultPath)) throw new Error('Drama3 产出文件不存在：' + resultPath);
-    // 4) 落盘到 state/tts/（与 GSV 一致）
-    const buffer = fs.readFileSync(resultPath);
-    if (!buffer.length) throw new Error('Drama3 返回空音频');
-    const dir = path.join(STATE_DIR, 'tts');
-    fs.mkdirSync(dir, { recursive: true });
-    const file = path.join(dir, `tts-drama3-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.wav`);
-    fs.writeFileSync(file, buffer);
-    return { file, ms: Date.now() - startedAt, bytes: buffer.length, text: String(text).slice(0, 200), refAudioPath, backend: 'drama3' };
-  }
-
   /**
    * 语音合成（GPT-SoVITS）：把文本合成成 wav，落盘到 state/tts/ 后返回文件信息。
    * 只管合成；发送仍走 sendVoiceV2（SnowLuma 的 record 段会把它转成 SILK 语音条）。
@@ -1794,22 +1650,9 @@ async function main() {
   async function synthesizeTtsAudio(text, key = '', opts = {}) {
     const tts = cfg.socialV2?.tts ?? {};
     if (tts.enabled !== true && opts.force !== true) throw new Error('语音合成未启用（socialV2.tts.enabled=false）');
-    // 后端分发：由她自己选——台词以 [长语音] 开头走 Drama3（标签表演），否则一律走短句 GSV。
-    // opts.backend 可强制指定 'gsv' / 'drama3'（控制台测试用）；普通发送尊重 [长语音] 标记，不再按字数猜。
-    const d3 = drama3Config();
-    let voiceText = String(text ?? '');
+    // 统一走 GPT-SoVITS。[长语音] 前缀（旧版选 Drama3 用）在这里剥掉，不当成要念的正文。
     const longMark = /^\s*\[长语音\]\s*/u;
-    const wantsLong = longMark.test(voiceText) || opts.backend === 'drama3';
-    const wantsShort = opts.backend === 'gsv';
-    if (wantsLong) {
-      voiceText = voiceText.replace(longMark, '');
-      log('[tts] 她选了长语音，走 Drama3（' + voiceText.replace(/\s+/g, '').length + ' 字）');
-      try { return await synthesizeDrama3Audio(voiceText, key, opts); }
-      catch (e) { log('[tts] Drama3 失败，回退 GPT-SoVITS：' + (e?.message || e)); }
-    } else {
-      log('[tts] 短语音，走 GPT-SoVITS' + (wantsShort ? '（强制）' : ''));
-    }
-    text = voiceText;
+    text = String(text ?? '').replace(longMark, '');
     ttsLastUsedAt = Date.now();
     if (tts.enabled === true) await ensureTtsService().catch(() => {});
     const base = String(tts.baseUrl || 'http://127.0.0.1:9880').trim().replace(/\/+$/, '');
@@ -9421,41 +9264,6 @@ function normalizeScreenConfigForUi(raw) {
             if (made?.file && cfg.socialV2?.tts?.keepFiles !== true) {
               try { cleanupTemp(made.file); } catch {}
             }
-          }
-          return;
-        }
-
-        // ── Drama3 长语音设置（控制台「二代仿真」页，socialV2.ttsDrama3 平级键）────
-        // 不走 /api/socialV2/tts 的白名单规范化，否则自定义键会被剥掉。
-        if (req.method === 'GET' && url.pathname === '/api/socialV2/tts-drama3') {
-          sendJson({ ok: true, ttsDrama3: { ...(cfg.socialV2?.ttsDrama3 || {}) } });
-          return;
-        }
-        if (req.method === 'POST' && url.pathname === '/api/socialV2/tts-drama3') {
-          try {
-            const body = await readBody();
-            const raw = body?.ttsDrama3 ?? body ?? {};
-            const str = (v) => String(v ?? '');
-            const num = (v, d) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
-            const next = {
-              enabled: raw.enabled === true,
-              baseUrl: str(raw.baseUrl).trim() || 'http://127.0.0.1:8879',
-              longTextChars: Math.max(20, Math.round(num(raw.longTextChars, 80))),
-              refAudioPath: str(raw.refAudioPath).trim(),
-              refText: str(raw.refText),
-              direction: str(raw.direction),
-              studioDir: str(raw.studioDir).trim(),
-              pollTimeoutMs: Math.max(60000, Math.round(num(raw.pollTimeoutMs, 600000))),
-            };
-            const configFile = path.join(ROOT, 'config.json');
-            const file = readConfigObject(configFile);
-            file.socialV2 = { ...(file.socialV2 ?? {}), ttsDrama3: next };
-            atomicWriteJson(configFile, file);
-            cfg.socialV2 = { ...(cfg.socialV2 ?? {}), ttsDrama3: next };
-            log(`控制台：Drama3 长语音设置已更新（${next.enabled ? '启用' : '停用'}，阈值 ${next.longTextChars} 字，${next.baseUrl}）`);
-            sendJson({ ok: true, ttsDrama3: next });
-          } catch (error) {
-            sendJson({ ok: false, error: error?.message ?? String(error) }, 400);
           }
           return;
         }

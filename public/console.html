@@ -2280,36 +2280,6 @@ button:active:not(:disabled) {
       </div>
       <div class="meta">保存后立即生效（不用重启桥接）；第一次启用后需重启 DSH，MCP 工具清单里才会出现 <code>qq_say</code>。测试合成只生成音频、不发送，点「播放测试音频」可试听最近一次的合成结果。</div>
       </div></details>
-<details class="settings-group"><summary>长语音后端（Drama3，哄睡用；长文本自动走这里，短句仍走上面的 GPT-SoVITS）</summary><div class="settings-content">
-      <div class="meta" id="d3Status">加载中…</div>
-      <div class="meta" style="margin-top:6px">机器人说话的分流：去空格后字数 ≤「长文本阈值」走 GPT-SoVITS（道晚安等短句），超过则走 Drama3（哄睡长语音）。Drama3 失败会自动回退 GPT-SoVITS。两处后端各自独立配置、互不覆盖。</div>
-      <label class="row" style="margin-top:8px">
-        <input type="checkbox" id="d3Enabled" style="flex:0 0 auto">
-        <span>启用 Drama3 长语音（关闭后所有语音都走 GPT-SoVITS）</span>
-      </label>
-      <div class="row" style="margin-top:6px">
-        <label style="flex:0 0 auto">长文本阈值（字）</label>
-        <input type="number" id="d3Threshold" min="20" max="2000" step="10" style="flex:0 1 100px">
-        <label style="flex:0 0 auto">超时（毫秒）</label>
-        <input type="number" id="d3Timeout" min="60000" max="1800000" step="60000" style="flex:0 1 130px">
-      </div>
-      <label style="margin-top:6px">Drama3 服务地址（WebUI/API）</label>
-      <input id="d3BaseUrl" placeholder="http://127.0.0.1:8879">
-      <label style="margin-top:6px">Drama3 安装目录（结果文件路径重定向用，搬家后改这里）</label>
-      <input id="d3StudioDir" placeholder="E:/Drama3-Studio">
-      <label style="margin-top:6px">参考音频路径（音色参考 wav 的本地路径）</label>
-      <input id="d3RefAudio" placeholder="E:/…/Drama3生成的中文样本.wav">
-      <label style="margin-top:6px">参考音频里说的那句话（voice_bindings.text，必填）</label>
-      <input id="d3RefText" placeholder="你好，我是机器人。今晚有点累，早点休息吧。">
-      <label style="margin-top:6px">演绎指令 direction（语气/语速/停顿；避免笑声叹气换气声）</label>
-      <textarea id="d3Direction" rows="3" placeholder="像夜里对亲近的人倾诉心里话：声音放轻、语速偏慢、句间留白……"></textarea>
-      <div class="row" style="margin-top:8px">
-        <button id="d3Save">保存长语音设置</button>
-        <button id="d3Test" class="small">测试长语音</button>
-        <span class="meta" id="d3Msg"></span>
-      </div>
-      <div class="meta">保存后立即生效（不用重启桥接）。测试用一段 100+ 字的长文本，会强制走 Drama3、约 2~5 分钟，只生成音频不发送。</div>
-      </div></details>
 <details class="settings-group"><summary>视频理解（qq_get_video，看画面 + 听声音）</summary><div class="settings-content">
       <div class="meta" id="videoStatus">加载中…</div>
       <label class="row" style="margin-top:8px">
@@ -4512,87 +4482,6 @@ document.getElementById('ttsSeedRoll')?.addEventListener('click', () => {
   if (el) { el.value = String(Math.floor(Math.random() * 2147483647)); el.focus(); }
   const m = document.getElementById('ttsMsg'); if (m) m.textContent = '已生成随机种子，点『保存』后生效；试听满意就固定用这个数';
 });
-
-// ── 长语音后端（Drama3）──────────────────────────────────────────────────────
-function d3Msg(text, ok) {
-  const el = document.getElementById('d3Msg');
-  if (!el) return;
-  el.textContent = text || '';
-  el.className = ok === undefined ? 'meta' : (ok ? 'meta ok' : 'meta err');
-}
-
-function d3ReadForm() {
-  const num = (id, fallback) => {
-    const el = document.getElementById(id);
-    const v = Number(el?.value);
-    return Number.isFinite(v) && el?.value !== '' ? v : fallback;
-  };
-  return {
-    enabled: document.getElementById('d3Enabled')?.checked === true,
-    longTextChars: num('d3Threshold', 80),
-    pollTimeoutMs: num('d3Timeout', 600000),
-    baseUrl: (document.getElementById('d3BaseUrl')?.value || '').trim(),
-    studioDir: (document.getElementById('d3StudioDir')?.value || '').trim(),
-    refAudioPath: (document.getElementById('d3RefAudio')?.value || '').trim(),
-    refText: document.getElementById('d3RefText')?.value || '',
-    direction: document.getElementById('d3Direction')?.value || '',
-  };
-}
-
-function d3ApplyForm(t) {
-  const set = (id, v) => { const el = document.getElementById(id); if (el) el.value = v ?? ''; };
-  const chk = (id, v) => { const el = document.getElementById(id); if (el) el.checked = !!v; };
-  chk('d3Enabled', t.enabled);
-  set('d3Threshold', t.longTextChars ?? 80);
-  set('d3Timeout', t.pollTimeoutMs ?? 600000);
-  set('d3BaseUrl', t.baseUrl || 'http://127.0.0.1:8879');
-  set('d3StudioDir', t.studioDir || '');
-  set('d3RefAudio', t.refAudioPath || '');
-  set('d3RefText', t.refText || '');
-  set('d3Direction', t.direction || '');
-}
-
-async function loadDrama3() {
-  try {
-    const r = await api('/api/socialV2/tts-drama3');
-    d3ApplyForm(r.ttsDrama3 || {});
-    const st = document.getElementById('d3Status');
-    if (st) {
-      const d = r.ttsDrama3 || {};
-      st.textContent = `长语音后端：${d.enabled ? '已启用' : '未启用'}；阈值 ${d.longTextChars ?? '?'} 字；服务 ${d.baseUrl || '?'}`;
-    }
-  } catch (error) {
-    const st = document.getElementById('d3Status');
-    if (st) st.textContent = '加载失败：' + (error?.message ?? error);
-  }
-}
-
-async function saveDrama3() {
-  const r = await api('/api/socialV2/tts-drama3', 'POST', { ttsDrama3: d3ReadForm() });
-  if (!r.ok) throw new Error(r.error || '保存失败');
-  d3ApplyForm(r.ttsDrama3 || {});
-  await loadDrama3();
-  return r;
-}
-
-async function testDrama3() {
-  try {
-    d3Msg('保存中…');
-    await saveDrama3();
-    d3Msg('长语音合成中…（约 2~5 分钟，请勿关闭页面）');
-    const longText = '你好，我是机器人。今晚说点长的，你就当听我絮叨一会儿。其实我不太爱讲很长的话，一句能说明白的，就不拆成两句。可今天不一样，攒了好些东西，不说出来堵得慌。先说今天吧，下午下了一阵雨，我盯着看了好久。你别笑我无聊，人闲下来的时候，就是会盯一些没意义的东西看。看完雨，我泡了杯茶，凉了也没喝几口。好了，就说这么多，记得早点睡，别熬着了。';
-    const r = await api('/api/socialV2/tts-test', 'POST', { text: longText, backend: 'drama3' });
-    if (r.ok) d3Msg(`合成成功：${r.bytes} 字节，用时 ${r.ms} ms`, true);
-    else d3Msg(r.error || '合成失败', false);
-  } catch (error) {
-    d3Msg(error?.message ?? String(error), false);
-  }
-}
-
-document.getElementById('d3Save')?.addEventListener('click', () => {
-  saveDrama3().then(() => d3Msg('已保存', true)).catch((error) => d3Msg(error?.message ?? String(error), false));
-});
-document.getElementById('d3Test')?.addEventListener('click', () => { testDrama3(); });
 
 // ── 自我表达（个性签名 / 空间说说）──────────────────────────────────────────
 function selfPostMsg(text, ok) {
@@ -7922,7 +7811,7 @@ document.getElementById('usageClear').addEventListener('click', async () => {
 
 setConsolePage(location.hash.slice(1), { updateHash:false });
 
-refresh(); refreshRoles(); loadRoleMap(); loadSchedule(); loadTts(); loadDrama3(); loadVideoCfg(); loadSelfPost(); loadSelfExpress(); loadQzoneCheck(); loadQzoneAgentCfg(); loadScreenCfg(); loadDrawCfg(); loadQzIllCfg(); loadSelfStickerCfg(); loadVideoGenCfg(); loadMusicCfg(); refreshWhitelist(); refreshSessions(); bindMemoryPanel(); refreshPending(); refreshPresets(); loadSocialForm(); loadV2Config(); refreshV2Activity(); loadV2ToolLog(); loadV2SessionOptions(); refreshSocialStatus(); refreshSlang(); loadSlangConfig(); loadSecurity(); refreshSimPrompt(); refreshDshModel(); refreshUsage(); refreshUsageChart(); refreshUsageRecent();
+refresh(); refreshRoles(); loadRoleMap(); loadSchedule(); loadTts(); loadVideoCfg(); loadSelfPost(); loadSelfExpress(); loadQzoneCheck(); loadQzoneAgentCfg(); loadScreenCfg(); loadDrawCfg(); loadQzIllCfg(); loadSelfStickerCfg(); loadVideoGenCfg(); loadMusicCfg(); refreshWhitelist(); refreshSessions(); bindMemoryPanel(); refreshPending(); refreshPresets(); loadSocialForm(); loadV2Config(); refreshV2Activity(); loadV2ToolLog(); loadV2SessionOptions(); refreshSocialStatus(); refreshSlang(); loadSlangConfig(); loadSecurity(); refreshSimPrompt(); refreshDshModel(); refreshUsage(); refreshUsageChart(); refreshUsageRecent();
 setInterval(() => { refresh(); refreshSessions(); refreshPending(); refreshSocialStatus(); refreshSlang(); }, 3000);
 // 用量看板只在本页可见时轮询：既保证「实时」，又不让其它页白白多打两份接口。
 setInterval(() => { if (currentConsolePage !== 'usage') return; refreshUsage(); refreshUsageChart(); refreshUsageRecent(); }, 3000);

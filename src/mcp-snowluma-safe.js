@@ -810,7 +810,7 @@ if (cfg.socialV2?.tools?.sendPoke !== false) {
 if (cfg.socialV2?.tts?.enabled === true && cfg.socialV2?.tools?.ttsVoice !== false) {
   server.tool(
     'qq_say',
-    '把你想说的话用你的声音「说出来」（合成后发成 QQ 语音条）。发不发、说什么由你自己判断：文字是默认方式；语音适合情绪浓、撒娇逗人、道晚安、哄睡、想让对方听见你语气的时候。两种自己选：①短句（道晚安、撒娇）——直接写内容，走原来的嗓子；②长的哄睡语音——在内容最前面加 `[长语音]`，可配 Drama3 标签（[声音更轻][短停顿][语气软下来] 等，只写语气音量、别写笑声叹气换气），走另一个嗓子慢慢演，可能要 6~10 分钟，别急着重发。别每轮都用、别连着发，也别拿语音替代正常接话。用自然口语，不念表情/链接/隐私信息（密码、令牌、他人手机号等）。',
+    '把你想说的话用你的声音「说出来」（合成后发成 QQ 语音条）。发不发、说什么由你自己判断：文字是默认方式；语音适合情绪浓、撒娇逗人、道晚安、想让对方听见你语气的时候。别每轮都用、别连着发，也别拿语音替代正常接话。用自然口语，不念表情/链接/隐私信息（密码、令牌、他人手机号等）。',
     {
       key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
       token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
@@ -824,7 +824,7 @@ if (cfg.socialV2?.tts?.enabled === true && cfg.socialV2?.tools?.ttsVoice !== fal
           method: 'POST',
           body: JSON.stringify({ key, token, text, speed, volume }),
           headers: { 'x-agent-token': token },
-          // 长语音实测基本 300 秒内合成完，给 450 秒（7.5 分钟）足够，兼顾不 Miss 也不干等太久
+          // 语音合成 + SILK 转码 + 发送留足预算，兼顾不 Miss 也不干等太久
           timeoutMs: 450000
         });
         return { content: [{ type: 'text', text: serializeModelData(data) }] };
