@@ -5613,33 +5613,90 @@ async function refreshWhitelist() {
 
 
 // ── 会话级模型覆盖（会话与审批 → 每会话"改模型"）────────────────────────────
-// 复用全局区加载的 dshCatalog + fillModelsForProvider/fillEffortsForModel。
+// 复用全局区加载的 dshCatalog + loadDshCatalog。
 // 后端契约：POST /api/dsh/model 带 {modelOverrides:{key:{provider,model,reasoningEffort}}}
 //           设值；带 {removeOverrides:[key]} 清除（跟随全局）。
-async function openSessionModel(btn) {
-  const key = btn.dataset.modelKey;
-  const row = btn.closest('tr');
-  const exist = row.nextElementSibling;
-  // 再点一次收起
-  if (exist && exist.classList.contains('session-model-row')) { exist.remove(); btn.textContent = '改模型'; return; }
-  row.parentNode.querySelectorAll('.session-model-row').forEach(n => n.remove());
-  row.parentNode.querySelectorAll('[data-model-key]').forEach(b => b.textContent = '改模型');
-  btn.textContent = '收起';
+// 会话表每 3 秒会被 refreshSessions 整表重绘，面板得按状态重建：
+//   openModelKeys = 哪些会话展开了面板（Set，支持多个同时开）；
+//   modelDrafts   = 每个会话"正在编辑但还没保存"的下拉选择。
+// 重绘时用 draft 覆盖后端值，避免用户刚选的提供方被 3 秒重绘打回旧值。
+// 按钮文字也由 openModelKeys 驱动，避免"显示收起却没有面板"的卡住态。
+const openModelKeys = new Set();
+const modelDrafts = new Map();
+const modelPanelMsgs = new Map(); // 每个面板的提示文字，重绘时从 Map 恢复（不依赖会被删掉的 DOM 节点）
 
-  // 当前该会话的覆盖（GET 回显）
-  let overrides = {};
-  try {
-    const cur = await api('/api/dsh/model');
-    overrides = (cur && cur.modelOverrides) || {};
-    // 会话页可能先于总览页打开：目录没加载过就补一次
-    if (!(dshCatalog.providers || []).length) await loadDshCatalog();
-  } catch (e) { /* 目录/当前值读不到时仍允许按全局填写 */ }
+async function ensureDshCatalog() {
+  if (!(dshCatalog.providers || []).length) {
+    try { await loadDshCatalog(); } catch (e) { /* 目录读不到时仍只列当前档位 */ }
+  }
+}
 
-  const ov = overrides[key] || {};
+/** 填下拉；初值 = 后端覆盖值被该会话的 draft 覆盖；onchange 写回 draft。 */
+function fillModelSelects(key, ov, pSel, mSel, eSel) {
+  const draft = modelDrafts.get(key) || {};
+  const eff = { ...ov, ...draft }; // draft 优先
+  const saveDraft = () => modelDrafts.set(key, {
+    provider: pSel.value, model: mSel.value, reasoningEffort: eSel.value,
+  });
+  const hasOption = (sel, v) => !!v && [...sel.options].some(o => o.value === v);
+
+  const providerIds = (dshCatalog.providers || []).map(p => p.id);
+  for (const pid of [eff.provider].filter(Boolean)) if (!providerIds.includes(pid)) providerIds.unshift(pid);
+  pSel.replaceChildren();
+  if (!providerIds.length) { const o = document.createElement('option'); o.value = ''; o.textContent = '（无目录）'; pSel.appendChild(o); }
+  for (const pid of providerIds.filter(Boolean)) {
+    const o = document.createElement('option'); o.value = pid;
+    const info = (dshCatalog.providers || []).find(p => p.id === pid);
+    o.textContent = info && info.name && info.name !== pid ? info.name + '（' + pid + '）' : pid;
+    pSel.appendChild(o);
+  }
+  if (hasOption(pSel, eff.provider)) pSel.value = eff.provider;
+
+  const fillModels = () => {
+    const provider = (dshCatalog.providers || []).find(p => p.id === pSel.value);
+    const models = (provider && provider.models) || [];
+    mSel.replaceChildren();
+    for (const m of models) {
+      const o = document.createElement('option'); o.value = m.id;
+      o.textContent = m.name && m.name !== m.id ? m.name + '（' + m.id + '）' : m.id;
+      mSel.appendChild(o);
+    }
+    if (hasOption(mSel, eff.model)) mSel.value = eff.model;
+  };
+  const fillEfforts = () => {
+    const provider = (dshCatalog.providers || []).find(p => p.id === pSel.value);
+    const model = provider && provider.models.find(m => m.id === mSel.value);
+    const efforts = (model && model.reasoning && model.reasoning.efforts) || [];
+    const list = efforts.length ? efforts.map(e => e.id) : ['minimal', 'low', 'medium', 'high', 'max'];
+    eSel.replaceChildren();
+    for (const id of list) { const o = document.createElement('option'); o.value = id; o.textContent = id; eSel.appendChild(o); }
+    if (hasOption(eSel, eff.reasoningEffort)) eSel.value = eff.reasoningEffort;
+    else if (model && model.reasoning && model.reasoning.defaultEffort) eSel.value = model.reasoning.defaultEffort;
+  };
+  fillModels(); fillEfforts();
+  // 换提供方：清掉旧提供方的 model/档位 draft，选新提供方第一个模型
+  pSel.onchange = () => {
+    const d = modelDrafts.get(key) || {};
+    d.model = ''; d.reasoningEffort = '';
+    modelDrafts.set(key, d);
+    eff.model = ''; eff.reasoningEffort = '';
+    fillModels(); fillEfforts(); saveDraft();
+  };
+  mSel.onchange = () => { eff.reasoningEffort = ''; fillEfforts(); saveDraft(); };
+  eSel.onchange = () => { saveDraft(); };
+}
+
+/** 为单个会话建面板行，插在它自己那行后面。 */
+function buildModelPanelRow(key, row) {
+  const ov = (window.__modelOverrides || {})[key] || {};
   const pSel = document.createElement('select'); pSel.className = 'small'; pSel.style.cssText = 'flex:0 1 200px';
   const mSel = document.createElement('select'); mSel.className = 'small'; mSel.style.cssText = 'flex:0 1 260px';
   const eSel = document.createElement('select'); eSel.className = 'small'; eSel.style.cssText = 'flex:0 1 180px';
   const msg = document.createElement('span'); msg.className = 'meta';
+  const setMsg = (t) => { msg.textContent = t; modelPanelMsgs.set(key, t); };
+  // 重建时从 Map 恢复提示文字（DOM 旧节点已被 renderModelPanel 删除，读不到）
+  msg.textContent = modelPanelMsgs.get(key) || '';
+  msg.className = 'meta model-panel-msg';
   const td = document.createElement('td'); td.colSpan = 4;
   const wrap = document.createElement('div'); wrap.className = 'row'; wrap.style.cssText = 'flex-wrap:wrap;gap:8px;align-items:center';
   const lab = (t) => { const s = document.createElement('label'); s.className = 'meta'; s.style.flex = '0 0 auto'; s.textContent = t; return s; };
@@ -5648,74 +5705,76 @@ async function openSessionModel(btn) {
   const clearBtn = document.createElement('button'); clearBtn.className = 'small'; clearBtn.textContent = '跟随全局';
   wrap.append(saveBtn, clearBtn, msg);
   td.appendChild(wrap);
-  const nr = document.createElement('tr'); nr.className = 'session-model-row'; nr.appendChild(td);
+  const nr = document.createElement('tr'); nr.className = 'session-model-row'; nr.dataset.modelPanelKey = key; nr.appendChild(td);
   row.after(nr);
-
-  // 下拉选项：目录里有的列目录；同时把会话当前/全局档位补进去（目录降级时也能改当前值）
-  const providerIds = (dshCatalog.providers || []).map(p => p.id);
-  for (const pid of [ov.provider, pSel.value].filter(Boolean)) if (!providerIds.includes(pid)) providerIds.unshift(pid);
-  pSel.replaceChildren();
-  if (!providerIds.length) { const o = document.createElement('option'); o.value = ''; o.textContent = '（无目录，填下方）'; pSel.appendChild(o); }
-  for (const pid of providerIds.filter(Boolean)) {
-    const o = document.createElement('option'); o.value = pid;
-    const info = (dshCatalog.providers || []).find(p => p.id === pid);
-    o.textContent = info && info.name && info.name !== pid ? info.name + '（' + pid + '）' : pid;
-    pSel.appendChild(o);
-  }
-  if (ov.provider) pSel.value = ov.provider;
-  pSel.onchange = () => { fillModelsForProvider(pSel.value, null); fillEffortsForModel(pSel.value, mSel.value, null); };
-
-  function fillModels(pid, want) {
-    const provider = (dshCatalog.providers || []).find(p => p.id === pid);
-    const models = (provider && provider.models) || [];
-    mSel.replaceChildren();
-    for (const m of models) {
-      const o = document.createElement('option'); o.value = m.id;
-      o.textContent = m.name && m.name !== m.id ? m.name + '（' + m.id + '）' : m.id;
-      mSel.appendChild(o);
-    }
-    if (want) mSel.value = want;
-    return models.length;
-  }
-  function fillEfforts(pid, mid, want) {
-    const provider = (dshCatalog.providers || []).find(p => p.id === pid);
-    const model = provider && provider.models.find(m => m.id === mid);
-    const efforts = (model && model.reasoning && model.reasoning.efforts) || [];
-    const list = efforts.length ? efforts.map(e => e.id) : ['minimal', 'low', 'medium', 'high', 'max'];
-    eSel.replaceChildren();
-    for (const id of list) { const o = document.createElement('option'); o.value = id; o.textContent = id; eSel.appendChild(o); }
-    if (want) eSel.value = want;
-    else if (model && model.reasoning && model.reasoning.defaultEffort) eSel.value = model.reasoning.defaultEffort;
-  }
-  fillModels(pSel.value, ov.model);
-  fillEfforts(pSel.value, mSel.value, ov.reasoningEffort);
+  fillModelSelects(key, ov, pSel, mSel, eSel);
 
   saveBtn.onclick = async () => {
     const provider = pSel.value, model = mSel.value, reasoningEffort = eSel.value;
     if (!provider || !model) { msg.textContent = '目录读不到时无法保存，请先"重新读取模型目录"或重启桥接。'; return; }
-    msg.textContent = '保存中…';
+    setMsg('保存中…');
     try {
-      const r = await api('/api/dsh/model', 'POST', {
-        modelOverrides: { [key]: { provider, model, reasoningEffort } },
-      });
-      if (r && r.ok === false) { msg.textContent = '没保存：' + (r.error || '未知原因'); return; }
-      msg.textContent = '已保存：' + provider + ' / ' + model + ' / ' + reasoningEffort + '（下一条消息生效）';
-      btn.textContent = '改模型';
-      nr.remove();
-      refreshSessions();
-    } catch (e) { msg.textContent = '保存失败：' + (e?.message ?? e); }
+      const r = await api('/api/dsh/model', 'POST', { modelOverrides: { [key]: { provider, model, reasoningEffort } } });
+      if (r && r.ok === false) { setMsg('没保存：' + (r.error || '未知原因')); return; }
+      setMsg('已保存：' + provider + ' / ' + model + ' / ' + reasoningEffort + '（下一条消息生效）');
+      await reloadModelOverrides();
+      modelDrafts.delete(key);
+      renderModelPanel(); // 保存/清除后保持面板展开
+    } catch (e) { setMsg('保存失败：' + (e?.message ?? e)); }
   };
   clearBtn.onclick = async () => {
     if (!confirm('让会话 ' + key + ' 跟随全局档位？将清除它自己的模型覆盖。')) return;
-    msg.textContent = '清除中…';
+    setMsg('清除中…');
     try {
       const r = await api('/api/dsh/model', 'POST', { removeOverrides: [key] });
-      if (r && r.ok === false) { msg.textContent = '没清除：' + (r.error || '未知原因'); return; }
-      msg.textContent = '已清除，跟随全局（下一条消息生效）';
-      btn.textContent = '改模型'; nr.remove(); refreshSessions();
-    } catch (e) { msg.textContent = '清除失败：' + (e?.message ?? e); }
+      if (r && r.ok === false) { setMsg('没清除：' + (r.error || '未知原因')); return; }
+      setMsg('已清除，跟随全局（下一条消息生效）');
+      await reloadModelOverrides();
+      modelDrafts.delete(key);
+      renderModelPanel(); // 保存/清除后保持面板展开
+    } catch (e) { setMsg('清除失败：' + (e?.message ?? e)); }
   };
 }
+
+/** 按 openModelKeys 重建所有面板 + 同步按钮文字。每次 refreshSessions 重绘后调用。 */
+function renderModelPanel() {
+  const table = document.querySelector('#sessionList table');
+  if (!table) return;
+  const btns = table.querySelectorAll('[data-model-key]');
+  btns.forEach(b => {
+    const on = openModelKeys.has(b.dataset.modelKey);
+    b.textContent = on ? '收起' : '改模型';
+    b.classList.toggle('primary', on);
+  });
+  table.querySelectorAll('.session-model-row').forEach(n => n.remove());
+  for (const key of openModelKeys) {
+    const btn = table.querySelector('[data-model-key="' + CSS.escape(key) + '"]');
+    if (!btn) continue; // 该会话已不在列表里，状态留着，等它回来
+    const row = btn.closest('tr');
+    if (row) buildModelPanelRow(key, row);
+  }
+}
+
+async function reloadModelOverrides() {
+  try {
+    const cur = await api('/api/dsh/model');
+    window.__modelOverrides = (cur && cur.modelOverrides) || {};
+  } catch (e) { window.__modelOverrides = window.__modelOverrides || {}; }
+}
+
+async function openSessionModel(btn) {
+  const key = btn.dataset.modelKey;
+  // 切换状态：点开=加入集合；点已展开的=收起（只收起这一个，其他保持打开）
+  if (openModelKeys.has(key)) { openModelKeys.delete(key); modelDrafts.delete(key); modelPanelMsgs.delete(key); }
+  else openModelKeys.add(key);
+  renderModelPanel(); // 立即按新状态重绘，消除 await 期间的竞态
+  if (!openModelKeys.has(key)) return;
+  await Promise.all([ensureDshCatalog(), reloadModelOverrides()]);
+  // 异步回来后若仍展开着这个会话，用最新数据重建面板（draft 会覆盖后端值）
+  if (openModelKeys.has(key)) renderModelPanel();
+}
+
+
 
 async function refreshSessions() {
   try {
@@ -5732,30 +5791,66 @@ async function refreshSessions() {
     const forceEl = document.getElementById('arForceMem'); if (forceEl && document.activeElement !== forceEl) forceEl.checked = arc.autoResetForceMemory !== false;
     arSet('arReflectSkip', Math.round((arc.autoResetReflectRecentMs ?? 300000) / 60000));
     if (!s.sessions.length) { box.innerHTML = '<div class="empty-state"><strong>还没有会话</strong><p>白名单中的群或好友发来消息后，会话会显示在这里。</p></div>'; return; }
-    let html = '<table><tr><th>QQ 会话</th><th>DSH 会话 ID</th><th>类型</th><th>操作</th></tr>';
+
+    // 每行用 data-session-row 标识。会话集合不变时只原地更新单元格，不重建 DOM——
+    // 这样展开的模型面板、正打开的下拉菜单不会被 3 秒刷新冲掉。
+    let table = box.querySelector('table');
+    const desiredKeys = s.sessions.map(x => x.key);
+    const currentKeys = table ? [...table.querySelectorAll('tr[data-session-row]')].map(r => r.dataset.sessionRow) : [];
+    const sameSet = currentKeys.length === desiredKeys.length && desiredKeys.every(k => currentKeys.includes(k));
+
+    if (!table || !sameSet) {
+      let html = '<table><tr><th>QQ 会话</th><th>DSH 会话 ID</th><th>类型</th><th>操作</th></tr>';
+      for (const x of s.sessions) {
+        html += '<tr data-session-row="' + esc(x.key) + '"><td></td><td></td><td></td><td></td></tr>';
+      }
+      box.innerHTML = html + '</table>';
+      table = box.querySelector('table');
+    }
+    // 原地更新每个数据行的四个单元格
     for (const x of s.sessions) {
+      const row = table.querySelector('tr[data-session-row="' + CSS.escape(x.key) + '"]');
+      if (!row) continue;
       const isP = x.key.startsWith('private:');
       const type = isP ? '<span class="pill b">私聊</span>' : '<span class="pill g">群</span>';
       const ownerTag = x.owner ? ' <span class="pill r">管理员</span>' : '';
-      html += `<tr><td>${esc(x.key)}${ownerTag}</td><td><code>${esc(x.sessionId)}</code></td><td>${type}</td><td><button class="small" data-assign-key="${esc(x.key)}" data-assign-sid="${esc(x.sessionId)}">改 ID</button> <button class="small" data-reset-key="${esc(x.key)}">清除上下文</button> <button class="small" data-model-key="${esc(x.key)}">改模型</button></td></tr>`;
+      const tds = row.children;
+      const cellHtml = [
+        esc(x.key) + ownerTag,
+        '<code>' + esc(x.sessionId) + '</code>',
+        type,
+        '<button class="small" data-assign-key="' + esc(x.key) + '" data-assign-sid="' + esc(x.sessionId) + '">改 ID</button> ' +
+        '<button class="small" data-reset-key="' + esc(x.key) + '">清除上下文</button> ' +
+        '<button class="small' + (openModelKeys.has(x.key) ? ' primary' : '') + '" data-model-key="' + esc(x.key) + '">' + (openModelKeys.has(x.key) ? '收起' : '改模型') + '</button>',
+      ];
+      for (let c = 0; c < 4; c++) {
+        if (tds[c].innerHTML !== cellHtml[c]) tds[c].innerHTML = cellHtml[c];
+      }
     }
-    box.innerHTML = html + '</table>';
-    box.querySelectorAll('[data-assign-key]').forEach(btn => btn.addEventListener('click', async () => {
-      const next = prompt('把这个 QQ 会话指到哪个 DSH 会话 ID？\n（填完整的一串 session-xxxxxxxx-...；下条消息起生效）', btn.dataset.assignSid || '');
-      if (next === null) return;
-      const sid = next.trim();
-      if (!sid) return;
-      const r = await api('/api/session/assign', 'POST', { key: btn.dataset.assignKey, sessionId: sid });
-      alert(r.ok ? ('✅ 已改到 ' + (r.sessionId || sid) + (r.unchanged ? '（原本就是它）' : '')) : ('❌ ' + (r.error || '失败')));
-      refreshSessions();
-    }));
-    box.querySelectorAll('[data-reset-key]').forEach(btn => btn.addEventListener('click', async () => {
-      if (!confirm('确定清除该会话的上下文？下次消息将开新会话。')) return;
-      const r = await api('/api/session/reset', 'POST', { key: btn.dataset.resetKey });
-      alert(r.ok ? '✅ 已清除上下文' : ('❌ ' + (r.error || '失败')));
-      refreshSessions();
-    }));
-    box.querySelectorAll('[data-model-key]').forEach(btn => btn.addEventListener('click', () => openSessionModel(btn)));
+    // 按钮事件用事件委托挂在 table 上，只挂一次
+    if (!table.dataset.bound) {
+      table.dataset.bound = '1';
+      table.addEventListener('click', async (ev) => {
+        const b = ev.target.closest('button');
+        if (!b) return;
+        if (b.dataset.assignKey) {
+          const next = prompt('把这个 QQ 会话指到哪个 DSH 会话 ID？\n（填完整的一串 session-xxxxxxxx-...；下条消息起生效）', b.dataset.assignSid || '');
+          if (next === null || !next.trim()) return;
+          const r = await api('/api/session/assign', 'POST', { key: b.dataset.assignKey, sessionId: next.trim() });
+          alert(r.ok ? ('✅ 已改到 ' + (r.sessionId || next.trim()) + (r.unchanged ? '（原本就是它）' : '')) : ('❌ ' + (r.error || '失败')));
+          refreshSessions();
+        } else if (b.dataset.resetKey) {
+          if (!confirm('确定清除该会话的上下文？下次消息将开新会话。')) return;
+          const r = await api('/api/session/reset', 'POST', { key: b.dataset.resetKey });
+          alert(r.ok ? '✅ 已清除上下文' : ('❌ ' + (r.error || '失败')));
+          refreshSessions();
+        } else if (b.dataset.modelKey) {
+          openSessionModel(b);
+        }
+      });
+    }
+    // 只有整表重建过才重建面板；原地更新时面板还在 DOM 里，别碰它（否则会关掉下拉菜单）
+    if (!sameSet) renderModelPanel();
   } catch {}
 }
 
