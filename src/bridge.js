@@ -7517,6 +7517,8 @@ function normalizeScreenConfigForUi(raw) {
             // selectModel 会同时写会话级与 DSH 全局默认（~/.dsh/settings.yaml 的 agent-default-model），
             // 控制台要把这点明确告诉管理员，避免「只想调 QQ 助手却改了 Web GUI 新会话默认」的意外。
             globalSideEffect: true,
+            // 按会话覆盖表（模型管理器/控制台"改模型"用）：回显每个会话的独立档位。
+            modelOverrides: overrideTableOf(cfg),
           });
           return;
         }
