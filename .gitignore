@@ -122,7 +122,7 @@ config - *.json
 roles/persona.md
 
 # 本机一键启动：本仓库里 scripts/start-all.ps1 与 QQ大肥鱼一键启动.cmd 必须是占位符模板（路径写「你的路径」），
-# 真实安装路径只存在于运行副本 E:\DSH工作区\qq-bridge-plus，绝不拷进本仓库。
+# 真实安装路径只存在于本地运行副本，绝不拷进本仓库。
 # 当前走「两份独立目录」而非 .local 变体，下面两条暂时用不上，留作兜底：将来若在本仓库建 .local 变体放真路径，仍会被挡住。
 scripts/start-all.local.ps1
 QQ大肥鱼一键启动.local.cmd
