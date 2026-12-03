@@ -1,6 +1,6 @@
 # QQ Bridge Plus
 
-![version](https://img.shields.io/badge/version-1.0.0-blue)
+![version](https://img.shields.io/badge/version-1.0.1-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/platform-Windows%2011%20x64-lightgrey)
 ![dsh 0.2.1-rc.2](https://img.shields.io/badge/DSH-0.2.1--rc.2-orange) ![dsh 0.2.2-rc5](https://img.shields.io/badge/DSH-0.2.2--rc5-orange)
