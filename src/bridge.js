@@ -17473,7 +17473,19 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
     // 不主动打扰的会话（如测试群）：不排主动机会检查
     if ((Array.isArray(p.excludeKeys) ? p.excludeKeys : []).map(String).includes(key)) return;
     // 她自己关掉自由唤醒后只重排、不摇骰子、不叫醒；@/名字/提问/拍一拍走各自触发链不受影响
-    if (st.wakeConfig && st.wakeConfig.freeWake === false) { scheduleProactiveCheckV2(key); return; }
+    // 【本地补丁 schedule-recursion-1】原写法是同步自调用 `scheduleProactiveCheckV2(key)`，
+    // 但对 freeWake=false 的会话这条分支永远走不到「把 st.proactiveTimer 填上」那一步
+    // （填定时器在函数更下面，被 return 挡住了），所以必然无限递归
+    // → RangeError: Maximum call stack size exceeded。
+    // 表现：高峰时段结束恢复时，applySchedule 的 for 循环当场栈溢出，
+    // 排在后面的会话全都没来得及重排定时器；且 paused/autoPaused 已写盘为 false，看起来像「没坏」。
+    //
+    // 修法：直接 return。语义是「她自己关掉了自由唤醒」——本来就不该有主动检查定时器，
+    // 所以不排就是对的，不需要「重排」这个动作（原写法大概是想「跳过这一轮、下次再说」，
+    // 但下一次进来还是同一条件，重排只会无限循环）。
+    // 恢复自由唤醒走的是 set_wake_config，那条路径会调 setupSleepTimerV2；
+    // 而下次任何消息进来也会重新走到这里、那时候 freeWake 已经是 true，主动检查自然重建。
+    if (st.wakeConfig && st.wakeConfig.freeWake === false) return;
     const night = isNightHourV2(wakeTimers.now());
     const ownInterval = Number(st.wakeConfig && st.wakeConfig.freeWakeIntervalMs) || 0;
     const min = ownInterval
