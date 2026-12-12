@@ -177,7 +177,9 @@ export function createLegacyRuntimeConfig({ file, configPath = 'X/config.json' }
           setStickerRemark: false,
           stickerNote: true,
           collectSticker: true,
-          getSelfImage: true
+          getSelfImage: true,
+          // 2026-12 新增 qq_set_self_image 的工具开关；与新实现同步，保持差分歧义成立。
+          setSelfImage: true
         },
         wake: {
           defaultMode: 'diving',
@@ -291,6 +293,7 @@ export function createLegacyRuntimeConfig({ file, configPath = 'X/config.json' }
       stickerNote: true,
       collectSticker: true,
       getSelfImage: true,
+      setSelfImage: true,
       sendVoice: false,
       ...(cfg.socialV2.tools ?? {})
     };

@@ -33,6 +33,7 @@ import * as modelPrices from '../src/model-prices.js';
 import * as tokenLedger from '../src/token-ledger.js';
 import * as voiceLib from '../src/send-voice-lib.js';
 import * as stateAcl from '../src/state-acl.mjs';
+import * as computerUse from '../src/computer-use.mjs';
 import * as retryObserver from '../src/retry-observer.js';
 import * as retryDiagnostic from '../src/retry-diagnostic.js';
 import * as errorNotice from '../src/error-notice.js';
@@ -130,7 +131,7 @@ async function crossHarness({ config = {}, transformSource = null } = {}) {
   };
   bot.onPrivateMessage(async (event) => {`);
   const context = vm.createContext({
-    fs, path, http, crypto, fileURLToPath, URL, Buffer, AbortSignal,
+    os, fs, path, http, crypto, fileURLToPath, URL, Buffer, AbortSignal,
     console: { log() {}, error() {} },
     fetch: fakeFetch,
     execFileSync: () => '',
@@ -143,7 +144,7 @@ async function crossHarness({ config = {}, transformSource = null } = {}) {
     SnowLumaWebSocketClient: FakeBot, text: (s) => s,
     discoverDshLaunchToken: () => '', unwrap, createTurnCollector,
     ...markdown, ...sensitive, ...wait, ...safeFetch, ...forward, ...slang, ...sticker,
-    ...modelPrices, ...tokenLedger, ...voiceLib, ...stateAcl, ...coreBindings, ...retryObserver, ...retryDiagnostic, ...errorNotice,
+    ...modelPrices, ...tokenLedger, ...voiceLib, ...stateAcl, ...computerUse, ...coreBindings, ...retryObserver, ...retryDiagnostic, ...errorNotice,
     defaultErrorNoticeGate: errorNotice.createErrorNoticeGate(),
     hardenDir: () => ({ ok: true, detail: 'stub' }),
     processAudioVolume: async (file) => ({ path: String(file), converted: false, applied: false, mode: 'original', volume: 1, loudness: null }),

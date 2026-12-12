@@ -108,7 +108,7 @@ test('默认配置：loadConfig 的全部默认值', () => {
     getMessageDetail: true, getActiveMembers: true, setWakeConfig: true,
     markRead: true, memory: true, slangQuery: true, slangSubmit: true,
     getImages: true, getForwardMsg: true, sendPoke: true, listStickers: true,
-    getStickerImage: true, sendSticker: true, setStickerRemark: false,
+    getStickerImage: true, sendSticker: true, setStickerRemark: false, setSelfImage: true,
     stickerNote: true, collectSticker: true, getSelfImage: true,
     sendVoice: false
   });

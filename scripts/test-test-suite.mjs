@@ -61,9 +61,10 @@ function runHarness(script, timeoutMs) {
   });
 }
 
-test('清单：原 48 项全部保留且唯一，quick 是 full 的真子集', () => {
-  assert.equal(ORIGINAL_FULL_TESTS.length, 48, '原注册数必须仍是 48');
-  assert.equal(new Set(ORIGINAL_FULL_TESTS).size, 48, '原注册不得重复');
+test('清单：原 45 项全部保留且唯一，quick 是 full 的真子集', () => {
+  // 2026-11-15 贴吧抓取下线时删了 3 项（test-tieba-* / test-patrol-*），冻结值同步改成 45。
+  assert.equal(ORIGINAL_FULL_TESTS.length, 45, '原注册数必须仍是 45');
+  assert.equal(new Set(ORIGINAL_FULL_TESTS).size, 45, '原注册不得重复');
   for (const name of ORIGINAL_FULL_TESTS) {
     assert.ok(FULL_TESTS.includes(name), `full 缺少原注册 ${name}`);
   }

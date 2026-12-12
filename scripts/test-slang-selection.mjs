@@ -243,7 +243,7 @@ async function slangHarness({ config = {}, library = [] } = {}) {
   };
   bot.onPrivateMessage(async (event) => {`);
   const context = vm.createContext({
-    fs, path, http, crypto, fileURLToPath, URL, Buffer, AbortSignal,
+    os, fs, path, http, crypto, fileURLToPath, URL, Buffer, AbortSignal,
     console: { log() {}, error() {} },
     fetch: async () => ({ ok: true, status: 200, json: async () => ({ status: 'ok', retcode: 0, data: { message_id: 1 } }) }),
     execFileSync: () => '',

@@ -19,6 +19,7 @@ import * as modelPrices from '../src/model-prices.js';
 import * as tokenLedger from '../src/token-ledger.js';
 import * as voiceLib from '../src/send-voice-lib.js';
 import * as stateAcl from '../src/state-acl.mjs';
+import * as computerUse from '../src/computer-use.mjs';
 // 图像内容」那半边，仍被 mcp-snowluma-safe.js 侧按需加载，注入它可以让夹具覆盖面保持完整。
 // 这个 VM 是把源码里的 import 行删掉再靠 context 注入绑定的，所以这里也得把这套绑定注进去，
 // 否则一走到贴吧端点或 sendImageV2 就是 ReferenceError（以前没有测试碰它们，所以一直没暴露）。
@@ -132,7 +133,7 @@ export async function bridgeHarness({ config = {}, savedState, globals = {} } = 
     refreshDefaultWakeConfigV2, refreshAllDefaultWakeConfigsV2, ensureWakeableV2,
     voiceCfg, voiceLibrary, resolveVoicePathForV2, resolveVoicePathForOperator,
     voiceBudgetCheck, sendVoiceV2, sendVoiceForV2, assertOutboundAuditOk,
-    sendImageV2, resolveSendImageUrl, SEND_IMAGE_MAX_BYTES, sendImageHeaders,
+    resolveSendImageUrl, SEND_IMAGE_MAX_BYTES, sendImageHeaders,
     // Three pure seams: retain old-name adapters as test surface, plus the real
     // consumers used by the integration test. Harness-only, not production APIs.
     isCjkLikeChar, convertExampleSpacesToComma, findCjkSpaceWarning, findSplitBoundaryWarning,
@@ -155,7 +156,7 @@ export async function bridgeHarness({ config = {}, savedState, globals = {} } = 
   bot.onPrivateMessage(async (event) => {`);
   const timers = new Set();
   const context = vm.createContext({
-    fs, path, http, crypto, fileURLToPath, URL, Buffer, AbortSignal, console: { log() {}, error() {} },
+    os, fs, path, http, crypto, fileURLToPath, URL, Buffer, AbortSignal, console: { log() {}, error() {} },
     fetch: fakeFetch,
     // 锁文件探测用（bridge.js 顶层的 consolePortInUse）；
     // 固定桩掉：测试不应该真去 netstat 宿主机。
@@ -169,7 +170,7 @@ export async function bridgeHarness({ config = {}, savedState, globals = {} } = 
     SnowLumaWebSocketClient: FakeBot, text: (s) => s,
     discoverDshLaunchToken: () => '', unwrap, createTurnCollector,
     ...markdown, ...sensitive, ...wait, ...safeFetch, ...forward, ...slang, ...sticker,
-    ...modelPrices, ...tokenLedger, ...voiceLib, ...stateAcl,
+    ...modelPrices, ...tokenLedger, ...voiceLib, ...stateAcl, ...computerUse,
     // 与生产入口使用同一组职责模块；只把调用者提供的临时路径传给文件仓库。
     ...coreBindings, ...roleCard, ...retryObserver, ...retryDiagnostic, ...errorNotice,
     defaultErrorNoticeGate: errorNotice.createErrorNoticeGate(),

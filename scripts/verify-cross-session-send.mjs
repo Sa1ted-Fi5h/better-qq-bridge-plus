@@ -195,7 +195,7 @@ async function verifyHarness({ config = {}, transformSource, sourcePath } = {}) 
   };
   bot.onPrivateMessage(async (event) => {`);
   const context = vm.createContext({
-    fs, path, http, crypto, fileURLToPath, URL, Buffer, AbortSignal,
+    os, fs, path, http, crypto, fileURLToPath, URL, Buffer, AbortSignal,
     console: { log() {}, error() {} },
     fetch: fakeFetch,
     execFileSync: () => '',
