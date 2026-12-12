@@ -32,8 +32,9 @@ import { AUDIO_EXTS, cleanupTemp, describeAudio, formatBytes, formatDuration, in
 import { understandVideo, transcribeAudio, extractVideoAudio, VIDEO_DEFAULTS } from './video-understand.mjs';
 import { generateImage, IMAGE_DEFAULTS, SIZE_TIER_RE } from './image-gen.mjs';
 import { generateVideo, VIDEO_GEN_DEFAULTS, VIDEO_SIZES, VIDEO_ASPECT_RATIOS } from './video-gen.mjs';
-import { readDshImageProvider, readDshProvider } from './dsh-models.mjs';
+import { readDshImageProvider, readDshProvider, listDshImageChannels, listDshProviders } from './dsh-models.mjs';
 import { captureScreen, describeImage, SCREEN_DEFAULTS } from './screen-understand.mjs';
+import { COMPUTER_DEFAULTS, captureDesktop, probeScreen, runActions, checkDangerousKeys } from './computer-use.mjs';
 import { openMemoryStore, buildRollingSummary, splitTopics, buildTopicSummary } from './memory-store.mjs';
 import { discoverSnowLumaConnection, persistSnowLumaEndpoint, persistToken } from './snowluma-conn.js';
 import { hardenDir, manualDirCommand } from './state-acl.mjs';
@@ -1043,6 +1044,42 @@ function canonicalV2Key(key) {
 const APPROVE_WORDS = new Set(['通过', '同意', '允许', '批准', 'yes', 'y', 'approve', 'ok']);
 const REJECT_WORDS = new Set(['拒绝', '不同意', '不允许', '驳回', 'no', 'n', 'reject', 'deny']);
 
+/**
+ * 解析管理员对【电脑操作请求】的回复，顺便抽出「自定义时长」。
+ *   同意 / ok              → 批准，时长用她自己请求的（若提了）或控制台默认
+ *   同意 20 分钟 / 批 30   → 批准 + 20/30 分钟（1~60，超出截断）
+ *   同意半小时 / 同意 1 小时 → 30 / 60 分钟
+ *   不同意 / 拒绝          → 拒绝，**必须先判** —— 否则「不同意」会被「同意」误命中
+ * 中文同意/拒绝词允许「包含」（「那就同意吧」也算），ASCII 词（ok / yes / y / no）只认精确匹配：
+ * 否则任何带 y 的英文句子都会变成批准。
+ */
+function parseComputerApprovalReply(text) {
+  const raw = String(text ?? '').trim().toLowerCase();
+  if (!raw) return { approved: false, rejected: false, minutes: 0 };
+  let minutes = 0;
+  const hourMatch = raw.match(/(\d+)\s*(小时|个小时|hour|hours|h)/);
+  if (hourMatch) minutes = Math.round(Number(hourMatch[1]) * 60);
+  else {
+    const minMatch = raw.match(/(\d+)\s*(分钟|分|min|mins|minute|minutes)/);
+    if (minMatch) minutes = Math.round(Number(minMatch[1]));
+  }
+  if (!minutes && /半\s*(个)?\s*(小时|钟头)/.test(raw)) minutes = 30;
+  if (minutes > 0) minutes = Math.max(1, Math.min(60, minutes));
+  const core = raw
+    .replace(/(\d+)\s*(小时|个小时|hour|hours|h|分钟|分|min|mins|minute|minutes)/g, '')
+    .replace(/半\s*(个)?\s*(小时|钟头)/g, '')
+    .replace(/[，,。.！!？?：:；;、\s"'「」『』（）()]/g, '');
+  const hit = (set) => [...set].some((w) => {
+    if (raw === w || core === w) return true;
+    if (!/[a-z]/.test(w) && w.length >= 2) return core.includes(w);
+    return false;
+  });
+  if (hit(REJECT_WORDS)) return { approved: false, rejected: true, minutes: 0 };
+  if (core === '') return { approved: false, rejected: false, minutes };
+  if (hit(APPROVE_WORDS)) return { approved: true, rejected: false, minutes };
+  return { approved: false, rejected: false, minutes };
+}
+
 // state/ 的 ACL 是否已收紧（hardenStateDirAcl 的结果；控制台「访问与安全」页会显示，
 // 未收紧时给出可复制的提权命令）。null = 还没跑/平台不适用。
 let stateDirHardened = null;
@@ -1855,7 +1892,9 @@ async function main() {
       provider: dsh.ok ? dsh.provider : (merged.provider || 'agnes'),
       baseUrl: dsh.ok ? dsh.baseUrl : String(merged.baseUrl || IMAGE_DEFAULTS.baseUrl),
       model: modelFromDsh || merged.model,
-      apiKey: String(merged.apiKey || ''),
+      // 2026-12-09：桥里填了 apiKey 就用手填的；留空则用 DSH 那侧的 key（image-gen 渠道的 key
+      // 已经存在 .credentials.yaml 的 refs 里，不必在 config.json 里再抄一份明文）。
+      apiKey: String(merged.apiKey || '') || (dsh.ok ? String(dsh.apiKey || '') : ''),
       // ★ 2026-11-15：本地 ComfyUI 千问通道。backend='comfy' 时上面这些云端字段全不生效
       //   （不出网、不要 Key），只认 comfy 这一组配置；切回 cloud 一切照旧。
       // 三态：cloud（永远云端）/ comfy（永远本地）/ auto（看显存和游戏自动挑，默认）
@@ -1897,6 +1936,9 @@ async function main() {
   function normalizeSelfStickerConfigForUi(raw) {
     const r = raw || {};
     const drawRaw = cfg.socialV2?.draw || {};
+    // 表情专属参考图（2026-12-08）：只给 qq_self_sticker 用，不跟「AI 绘画」共用。
+    const refImage = String(r.referenceImage ?? '').trim();
+    const refResolved = refImage ? path.resolve(ROOT, refImage) : '';
     const sizeOk = /^\d{3,5}x\d{3,5}$/.test(String(r.size || '').trim());
     return {
       // enabled 是这一块的开关；qq_self_sticker 这个工具本身还受 socialV2.tools.selfSticker 管，
@@ -1915,7 +1957,11 @@ async function main() {
         : SELF_STICKER_DEFAULTS.backend,
       // 只读提示：云端那条路配没配好（Key 有没有、模型是什么），给 UI 显示用。
       cloudReady: !!String(drawRaw.apiKey || '').trim(),
-      cloudModel: String(drawRaw.model || '')
+      cloudModel: String(drawRaw.model || ''),
+      // 表情参考图：留空 = 纯文生图（不挂参考图）。
+      referenceImage: refImage,
+      referenceImageResolved: refResolved,
+      referenceImageExists: !!refResolved && fs.existsSync(refResolved)
     };
   }
 
@@ -2053,8 +2099,11 @@ async function main() {
     model: String(r.model || ''),
     size: r.size || IMAGE_DEFAULTS.size,
     ratio: String(r.ratio || ''),
+    quality: String(r.quality || ''),
     timeoutMs: Number(r.timeoutMs) || IMAGE_DEFAULTS.timeoutMs,
     style: String(r.style || IMAGE_DEFAULTS.style || ''),
+    // 风格提示词由谁写：owner=控制台那栏（默认）；agent=AI 自己写（qq_draw 的 style 参数生效）。
+    styleMode: String(r.styleMode || '').toLowerCase() === 'agent' ? 'agent' : 'owner',
     // 顶层负面提示词：给 UI 单独一栏；老配置只有 comfy.negative，回显时兜一下。
     negative: String(r.negative ?? r.comfy?.negative ?? ''),
     referenceImage: String(r.referenceImage || ''),
@@ -2094,6 +2143,9 @@ function validateDrawInput(input) {
   if (!/^\d{2,5}x\d{2,5}$/.test(size) && !SIZE_TIER_RE.test(size)) throw new Error('尺寸格式应为 1K/2K/3K/4K，或 宽x高（例如 1024x1024）');
   const ratio = String(src.ratio ?? '').trim();
   if (ratio && !/^\d{1,2}:\d{1,2}$/.test(ratio)) throw new Error('宽高比格式应为 1:1、3:4、16:9 这类');
+  const styleMode = String(src.styleMode || '').toLowerCase() === 'agent' ? 'agent' : 'owner';
+  const quality = String(src.quality || '').trim().toLowerCase();
+  if (quality && !['standard', 'hd', 'low', 'medium', 'high', 'auto'].includes(quality)) throw new Error('画质只能是 standard / hd / low / medium / high / auto，或留空');
   const timeoutMs = Number(src.timeoutMs) || IMAGE_DEFAULTS.timeoutMs;
   if (timeoutMs < 10000 || timeoutMs > 600000) throw new Error('超时必须在 10000 ~ 600000 毫秒之间');
   const apiKey = String(src.apiKey ?? '').trim();
@@ -2134,7 +2186,7 @@ function validateDrawInput(input) {
   // 明确选 comfy 就必须填全。
   if (backend === 'comfy' && !comfy.python) throw new Error('选了本地 ComfyUI，得填 python 路径（comfy.python）');
   if (backend === 'comfy' && !comfy.mainPy) throw new Error('选了本地 ComfyUI，得填 main.py 路径（comfy.mainPy）');
-  return { enabled, backend, comfy, gpu, source, dshProvider, dshProfile, provider: 'agnes', baseUrl, model, size, ratio, timeoutMs, apiKey, style, negative, referenceImage };
+  return { enabled, backend, comfy, gpu, source, dshProvider, dshProfile, provider: 'agnes', baseUrl, model, size, ratio, quality, timeoutMs, apiKey, style, styleMode, negative, referenceImage };
 }
 
 // AI 视频（Agnes Video 2.5）：服务地址与模型读 DSH 的 provider 配置，Key 用桥接自己 config 的
@@ -2258,8 +2310,12 @@ async function sendLocalVideoV2(key, filePath) {
 
 function normalizeScreenConfigForUi(raw) {
     const s = { ...SCREEN_DEFAULTS, ...(raw || {}) };
-    const source = cfg.socialV2?.screen?.apiKey ? 'config' : (process.env.DEEPSEEK_API_KEY ? 'env' : 'none');
+    // 有 provider 就说明走的是 DSH 那份配置（key 由 provider 的 apiKeyEnv 提供），别再报成 pet。
+    const source = cfg.socialV2?.screen?.provider ? 'dsh' : (cfg.socialV2?.screen?.apiKey ? 'config' : (process.env.DEEPSEEK_API_KEY ? 'env' : (petUpstreamAuth ? 'pet' : 'none')));
     return {
+      // provider：统一走 DSH 模型提供商时填名字（agnes / qianfan / volc-ark / merge-ai ...），
+      // 填了它 baseUrl + Key + 模型都由 DSH 那份配置决定，下面的手填字段只作回落。
+      provider: String(s.provider || ''),
       enabled: s.enabled !== false,
       baseUrl: String(s.baseUrl || SCREEN_DEFAULTS.baseUrl),
       model: String(s.model || SCREEN_DEFAULTS.model),
@@ -2282,10 +2338,74 @@ function normalizeScreenConfigForUi(raw) {
     if (!Number.isFinite(maxWidth) || maxWidth < 640 || maxWidth > 3840) throw new Error('最大宽度必须在 640 ~ 3840 之间');
     const prompt = String(input?.prompt ?? SCREEN_DEFAULTS.prompt).trim();
     if (prompt.length > 500) throw new Error('提示词不能超过 500 字');
-    return { enabled, baseUrl, model, maxWidth: Math.round(maxWidth), prompt };
+    const provider = String(input?.provider || '').trim();
+    if (provider && !/^[A-Za-z0-9_.\-]{1,40}$/.test(provider)) throw new Error('provider 名只能是字母数字和 _ . -');
+    return { provider, enabled, baseUrl, model, maxWidth: Math.round(maxWidth), prompt };
   }
 
-  function normalizeVideoConfigForUi(v) {
+    // ── 电脑操作（computer use）配置 ──────────────────────────────────────────
+  // 两层开关，缺省都是关：
+  //   ① socialV2.tools.computer（显式 true 才注册工具）—— 管她能不能在工具清单里看见；
+  //   ② socialV2.computer.enabled（这里是配置本体）—— 管功能能不能真的跑。
+  // 都**故意**不用 `!== false` 的缺省=开语义：老 config 一升级就会自动把「操作鼠标键盘」的权限
+  // 打开，那是这个功能最不能接受的事故。
+  function computerConfigV2() {
+    const raw = cfg.socialV2?.computer && typeof cfg.socialV2.computer === 'object' ? cfg.socialV2.computer : {};
+    const num = (v, d, min, max) => {
+      const n = Number(v);
+      return Number.isFinite(n) && n >= min && n <= max ? Math.round(n) : d;
+    };
+    return {
+      enabled: raw.enabled === true,
+      ffmpegPath: String(raw.ffmpegPath || COMPUTER_DEFAULTS.ffmpegPath),
+      maxWidth: num(raw.maxWidth, COMPUTER_DEFAULTS.maxWidth, 640, 3840),
+      approvalWindowMs: num(raw.approvalWindowMs, COMPUTER_DEFAULTS.approvalWindowMs, 60000, 3600000),
+      maxActionsPerWindow: num(raw.maxActionsPerWindow, COMPUTER_DEFAULTS.maxActionsPerWindow, 1, 1000),
+      maxActionsPerCall: num(raw.maxActionsPerCall, COMPUTER_DEFAULTS.maxActionsPerCall, 1, 50),
+      seeMinIntervalMs: num(raw.seeMinIntervalMs, COMPUTER_DEFAULTS.seeMinIntervalMs, 0, 600000),
+      seeRequireAct: raw.seeRequireAct !== false,
+      seeIdleCooldownMs: num(raw.seeIdleCooldownMs, COMPUTER_DEFAULTS.seeIdleCooldownMs, 0, 600000),
+      viewMode: ['describe', 'image', 'text'].includes(String(raw.viewMode)) ? String(raw.viewMode) : COMPUTER_DEFAULTS.viewMode,
+      visionProvider: String(raw.visionProvider || '').trim(),
+      visionBaseUrl: String(raw.visionBaseUrl || '').trim(),
+      visionModel: String(raw.visionModel || '').trim(),
+      visionApiKey: String(raw.visionApiKey || '').trim(),
+      visionPrompt: String(raw.visionPrompt || '').trim(),
+      requireFreshViewMs: num(raw.requireFreshViewMs, COMPUTER_DEFAULTS.requireFreshViewMs, 0, 600000),
+      blockDangerousKeys: raw.blockDangerousKeys !== false
+    };
+  }
+
+
+  function validateComputerInput(input) {
+    const raw = input && typeof input === 'object' ? input : {};
+    const num = (v, d, min, max, name) => {
+      const n = Number(v);
+      if (!Number.isFinite(n) || n < min || n > max) throw new Error(name + ' 必须在 ' + min + ' ~ ' + max + ' 之间');
+      return Math.round(n);
+    };
+    return {
+      enabled: raw.enabled === true,
+      maxWidth: num(raw.maxWidth ?? COMPUTER_DEFAULTS.maxWidth, COMPUTER_DEFAULTS.maxWidth, 640, 3840, '最大宽度'),
+      approvalWindowMs: num(raw.approvalWindowMs ?? COMPUTER_DEFAULTS.approvalWindowMs, COMPUTER_DEFAULTS.approvalWindowMs, 60000, 3600000, '授权时长(毫秒)'),
+      maxActionsPerWindow: num(raw.maxActionsPerWindow ?? COMPUTER_DEFAULTS.maxActionsPerWindow, COMPUTER_DEFAULTS.maxActionsPerWindow, 1, 1000, '窗口内动作上限'),
+      maxActionsPerCall: num(raw.maxActionsPerCall ?? COMPUTER_DEFAULTS.maxActionsPerCall, COMPUTER_DEFAULTS.maxActionsPerCall, 1, 50, '单次动作上限'),
+      seeMinIntervalMs: num(raw.seeMinIntervalMs ?? COMPUTER_DEFAULTS.seeMinIntervalMs, COMPUTER_DEFAULTS.seeMinIntervalMs, 0, 600000, '看屏冷却(毫秒)'),
+      seeRequireAct: typeof raw.seeRequireAct === 'boolean' ? raw.seeRequireAct : COMPUTER_DEFAULTS.seeRequireAct,
+      seeIdleCooldownMs: num(raw.seeIdleCooldownMs ?? COMPUTER_DEFAULTS.seeIdleCooldownMs, COMPUTER_DEFAULTS.seeIdleCooldownMs, 0, 600000, '空闲看屏冷却(毫秒)'),
+      viewMode: ['describe', 'image', 'text'].includes(String(raw.viewMode)) ? String(raw.viewMode) : COMPUTER_DEFAULTS.viewMode,
+      visionProvider: String(raw.visionProvider || '').trim(),
+      visionBaseUrl: String(raw.visionBaseUrl || '').trim(),
+      visionModel: String(raw.visionModel || '').trim(),
+      visionApiKey: String(raw.visionApiKey || '').trim(),
+      visionPrompt: String(raw.visionPrompt || '').trim(),
+      requireFreshViewMs: num(raw.requireFreshViewMs ?? COMPUTER_DEFAULTS.requireFreshViewMs, COMPUTER_DEFAULTS.requireFreshViewMs, 0, 600000, '动手前看屏有效期(毫秒)'),
+      ffmpegPath: String(raw.ffmpegPath || COMPUTER_DEFAULTS.ffmpegPath).trim(),
+      blockDangerousKeys: raw.blockDangerousKeys !== false
+    };
+  }
+
+function normalizeVideoConfigForUi(v) {
     const src = v && typeof v === 'object' ? v : {};
     const def = VIDEO_DEFAULTS;
     const num = (x, d, min, max) => {
@@ -4344,6 +4464,50 @@ function normalizeScreenConfigForUi(raw) {
     return id ? `private:${id}` : '';
   }
 
+  const computerApprovalV2 = { pending: null, window: null };
+  /** 最近一次截屏的缩放关系（截图坐标 → 真实屏幕像素）。内存态，重启即丢，丢了就按 1:1。 */
+  let computerViewV2 = null;
+
+  /** 控制台要看的形态（含当前审批窗口状态）。注意：这个函数必须留在 main() 里，
+   *  因为它要读 computerWindowStateV2()（main 内的闭包状态）；模块级的同名归一化看不见。 */
+  function normalizeComputerConfigForUi() {
+    return { ...computerConfigV2(), window: computerWindowStateV2() };
+  }
+
+  function computerWindowStateV2() {
+    const w = computerApprovalV2.window;
+    if (!w) return null;
+    if (Date.now() >= w.expiresAt || w.usedActions >= w.maxActions) {
+      computerApprovalV2.window = null;
+      return null;
+    }
+    return { expiresAt: w.expiresAt, remainingMs: w.expiresAt - Date.now(), usedActions: w.usedActions, maxActions: w.maxActions, reason: w.reason, openBy: w.openBy };
+  }
+
+  function openComputerWindowV2(windowMs, reason, openBy) {
+    const c = computerConfigV2();
+    const ms = Math.max(60000, Math.min(3600000, Number(windowMs) || c.approvalWindowMs));
+    computerApprovalV2.window = {
+      startedAt: Date.now(),
+      expiresAt: Date.now() + ms,
+      maxActions: c.maxActionsPerWindow,
+      usedActions: 0,
+      reason: String(reason || '').slice(0, 200),
+      openBy: String(openBy || 'qq')
+    };
+    computerApprovalV2.pending = null;
+    log('[computer] 授权窗口开启：' + Math.round(ms / 60000) + ' 分钟 / 最多 ' + c.maxActionsPerWindow + ' 个动作（' + computerApprovalV2.window.openBy + '）');
+    return computerApprovalV2.window;
+  }
+
+  function closeComputerWindowV2(reason) {
+    computerApprovalV2.pending = null;
+    if (!computerApprovalV2.window) return false;
+    computerApprovalV2.window = null;
+    if (reason) log('[computer] 授权窗口关闭：' + reason);
+    return true;
+  }
+
   /**
    * 管理员来信（owner 私聊）→ 记为「待兑现」。
    * t61（2026-10-06 生产复现）：兑现点从「下一个 turn/start」改成「**承载这封来信的那次唤醒被真正
@@ -5787,7 +5951,43 @@ function normalizeScreenConfigForUi(raw) {
 
   // ── 本地控制台（独立 Web 面板，不依赖 DSH WebUI） ───────────────────────────
   // 模式/角色/静默状态都存 state/*.json，桥接即时感知；此服务只读写这些文件。
-  function v2ToolEnabled(flag) {
+    // ── DSH 账号凭据 ─────────────────────────────────────────────────────────
+  // 用户拍板：走 DeepSeek 官方 API 就用他自己的账号（存在 ~/.dsh/.credentials.yaml 的 refs 里）。
+  // 读法故意只支持最朴素的 `refs:` 下面两格缩进的 `NAME: value`（明文），取不到就返回空字符串，
+  // 由调用方继续往后面的来源回落——宁可退回旧链路，也不要因为解析错把请求打到错的地方。
+  function dshCredentialKey(name) {
+    try {
+      const home = process.env.USERPROFILE || process.env.HOME || 'C:\\Users\\Admin';
+      const file = path.join(home, '.dsh', '.credentials.yaml');
+      if (!fs.existsSync(file)) return '';
+      const text = fs.readFileSync(file, 'utf8');
+      const esc = String(name).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const m = text.match(new RegExp('^\\s{2}' + esc + ':\\s*(.+?)\\s*$', 'm'));
+      if (!m) return '';
+      return String(m[1]).replace(/^['\"]|['\"]$/g, '').trim();
+    } catch { return ''; }
+  }
+
+  // ── 统一走 DSH 的模型提供商 ────────────────────────────────────────────────
+  // 用户拍板：别让桥自己攥着 baseURL + Key，统一引用 DSH profiles/<profile>/cordis.patch.yml
+  // 里已经配好的 provider（agnes / qianfan / volc-ark / merge-ai ...），Key 由 provider 的
+  // apiKeyEnv 指向 .credentials.yaml 的 refs。只读解析，解析失败返回空对象让调用方回落。
+  function resolveDshModelProvider(providerId, kind, model) {
+    const id = String(providerId || '').trim();
+    if (!id) return {};
+    try {
+      const r = readDshProvider({ providerId: id, profile: 'desktop', kind, model });
+      if (!r || !r.ok) {
+        log(`[models] DSH provider「${id}」解析失败：${r?.error || '未知'}（回落到 config 手填值）`);
+        return {};
+      }
+      return { provider: id, baseUrl: r.baseUrl, apiKey: r.apiKey, model: r.model, models: r.models };
+    } catch (error) {
+      log(`[models] DSH provider「${id}」解析异常：${error?.message ?? error}`);
+      return {};
+    }
+  }
+function v2ToolEnabled(flag) {
     return cfg.socialV2?.tools?.[flag] !== false;
   }
 
@@ -7684,11 +7884,13 @@ function normalizeScreenConfigForUi(raw) {
             merged.autoReplyCheckMs = Number.isFinite(n) ? Math.max(1000, Math.round(n)) : (current.autoReplyCheckMs ?? 30000);
           }
           // tools：只接受布尔开关
-          const toolFlags = ['getPrompt', 'getUnread', 'getRecent', 'socialState', 'sendGroup', 'sendPrivate', 'reply', 'sendBurst', 'sendMessage', 'waitMessages', 'feedback', 'getMyRecent', 'getMessageDetail', 'getActiveMembers', 'setWakeConfig', 'markRead', 'memory', 'slangQuery', 'slangSubmit', 'getImages', 'getForwardMsg', 'sendPoke', 'listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker', 'getSelfImage', 'sendVoice', 'shareCard', 'selfShare', 'selfSticker'];
+          const toolFlags = ['getPrompt', 'getUnread', 'getRecent', 'socialState', 'sendGroup', 'sendPrivate', 'reply', 'sendBurst', 'sendMessage', 'waitMessages', 'feedback', 'getMyRecent', 'getMessageDetail', 'getActiveMembers', 'setWakeConfig', 'markRead', 'memory', 'slangQuery', 'slangSubmit', 'getImages', 'getForwardMsg', 'sendPoke', 'listStickers', 'getStickerImage', 'sendSticker', 'setStickerRemark', 'stickerNote', 'collectSticker', 'getSelfImage', 'setSelfImage', 'sendVoice', 'shareCard', 'selfShare', 'selfSticker'];
           if (body.tools && typeof body.tools === 'object') {
             merged.tools = { ...(current.tools ?? {}), ...body.tools };
             for (const k of toolFlags) {
               if (typeof merged.tools[k] !== 'boolean') merged.tools[k] = current.tools?.[k] !== false;
+            // computer 的缺省是关（其余缺省是开），单独归一：没有明确的 true 就保持 false。
+            if (typeof merged.tools.computer !== 'boolean') merged.tools.computer = current.tools?.computer === true;
             }
           }
           // 自主踢人限定群号：数组或逗号/空格分隔字符串，只保留数字群号。
@@ -7978,6 +8180,7 @@ function normalizeScreenConfigForUi(raw) {
             stickerNote: 'qq_sticker_note',
             collectSticker: 'qq_collect_sticker',
             getSelfImage: 'qq_get_self_image',
+            setSelfImage: 'qq_set_self_image',
             setSignature: 'qq_set_signature',
             postQzone: 'qq_post_qzone',
             qzoneRead: 'qq_get_qzone_list / qq_get_qzone_detail',
@@ -8260,6 +8463,22 @@ function normalizeScreenConfigForUi(raw) {
           cancelPendingWakeTimerV2(key, st);
           cancelReplyCheckV2(key); // AI 已主动设置新的唤醒配置，取消回复检查
           setupSleepTimerV2(key);
+          // freeWake / freeWakeIntervalMs 改完立刻生效：旧的 proactiveTimer 是上一轮按旧值排好的，
+          // 不去取消它就得等它自己走到点。2026-12-12 实测：12:01 设 6h，14:01 照样醒——
+          // 因为 12:01 那次唤醒的回调在 set_wake_config 落地之前，就已经按旧值 7200000 排好了下一次。
+          // 只在「值真的变了」时重排：set_wake_config 是她每轮醒来都可能调的工具（confirmedBy 就是它），
+          // 无条件重排会把自由唤醒一次次往后推，等于永远醒不来。
+          {
+            const prevFreeWake = current.freeWake;
+            const prevFreeInterval = Number(current.freeWakeIntervalMs) || 0;
+            const nextFreeInterval = Number(next.freeWakeIntervalMs) || 0;
+            if (prevFreeWake !== next.freeWake || prevFreeInterval !== nextFreeInterval) {
+              cancelProactiveCheckV2(key);
+              // freeWake === false 时它自己会 return：只把旧定时器清掉，不排新的
+              scheduleProactiveCheckV2(key);
+              log(`[reserved2] 自由唤醒设置变更，已重排主动检查 ${key}（freeWake=${next.freeWake} intervalMs=${nextFreeInterval}）`);
+            }
+          }
           log(`[reserved2] 更新唤醒配置 ${key}: mode=${next.mode} infinite=${next.infinite} sleepUntil=${next.sleepUntil ?? 'null'}`);
           sendJson({ ok: true, key, markedCount, unreadCount: st.unread.length, readThroughSeq: readThroughSeqV2(st), wakeConfig: next, wakeSafety: computeWakeSafetyV2(next) });
           return;
@@ -8911,14 +9130,104 @@ function normalizeScreenConfigForUi(raw) {
           if (req.headers['x-agent-token'] && !agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
           if (req.headers['x-agent-token'] && !v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
           if (req.headers['x-agent-token'] && !v2ToolEnabled('getSelfImage')) { sendJson({ ok: false, error: '工具未启用：qq_get_self_image' }, 403); return; }
-          const selfPath = path.join(ROOT, 'assets', 'deepseek娘.png');
+          // 形象图片路径可自定义：config.json 的 socialV2.selfImagePath（空 = 默认 assets/deepseek娘.png）。
+          // 绝对路径按原样用，相对路径按桥根目录解析，兼容历史默认值。
+          const configuredImage = String(cfg.socialV2?.selfImagePath ?? '').trim();
+          const selfPath = configuredImage
+            ? (path.isAbsolute(configuredImage) ? configuredImage : path.join(ROOT, configuredImage))
+            : path.join(ROOT, 'assets', 'deepseek娘.png');
           try {
-            if (!fs.existsSync(selfPath)) { sendJson({ ok: false, error: '未找到 AI 形象图片 assets/deepseek娘.png' }, 404); return; }
+            if (!fs.existsSync(selfPath)) { sendJson({ ok: false, error: `未找到 AI 形象图片：${configuredImage || 'assets/deepseek娘.png'}` }, 404); return; }
             const buf = fs.readFileSync(selfPath);
             const mimeType = mimeFromBuffer(buf) || 'image/png';
             sendJson({ ok: true, key, image: { mimeType, data: buf.toString('base64') } });
           } catch (error) {
             sendJson({ ok: false, error: `读取 AI 形象图片失败：${error?.message ?? error}` }, 500);
+          }
+          return;
+        }
+        // 设置自定义形象图片路径。管理员（控制台令牌）与深澜（agent token + setSelfImage 开关）都可调用。
+        // path 传空字符串 = 恢复默认形象。只接受常见位图格式，且限制 20MB，避免把任意大文件读进上下文。
+        if (req.method === 'POST' && url.pathname === '/api/socialV2/self-image') {
+          const body = await readBody();
+          const key = String(body.key ?? '').trim();
+          if (req.headers['x-agent-token']) {
+            if (!key) { sendJson({ ok: false, error: 'key 不能为空' }, 400); return; }
+            if (!agentTokenOk(key, req.headers['x-agent-token'])) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+            if (!v2SessionAllowed(key)) { sendJson({ ok: false, error: '目标不在当前模式允许范围内' }, 403); return; }
+            if (!v2ToolEnabled('setSelfImage')) { sendJson({ ok: false, error: '工具未启用：qq_set_self_image' }, 403); return; }
+          }
+          // 从 QQ 消息取图：管理员发一张图，深澜把 messageId 交进来即可设为形象。
+          // 复用 findMessageMedia + fetchOneBotImage（拒绝把消息里的原始 URL/file 直接交给 OneBot，防 SSRF）。
+          const messageRef = String(body.messageId ?? body.seq ?? '').trim();
+          if (messageRef) {
+            const keyMatch = /^(group|private):(\d+)$/.exec(key);
+            if (!keyMatch) { sendJson({ ok: false, error: 'key 格式应为 group:群号 或 private:QQ号' }, 400); return; }
+            const media = findMessageMedia(key, messageRef);
+            const imageMedia = Array.isArray(media) ? media.find((m) => m && m.kind === 'image') : null;
+            if (!imageMedia) { sendJson({ ok: false, error: '这条消息里没有可设置为形象的图片' }, 404); return; }
+            let img;
+            try { img = await fetchOneBotImage(imageMedia); } catch (error) { sendJson({ ok: false, error: `取图失败：${error?.message ?? error}` }, 500); return; }
+            if (!img?.buffer) { sendJson({ ok: false, error: '无法安全获取该图片字节，已拒绝设置' }, 400); return; }
+            if (img.buffer.length > 20 * 1024 * 1024) { sendJson({ ok: false, error: '图片超过 20MB 上限' }, 413); return; }
+            const mime = img.mimeType || detectImageMime(img.buffer);
+            const ext = ({ 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' })[mime] || 'jpg';
+            const savedPath = path.join(STATE_DIR, `self-image.${ext}`);
+            const configFile = path.join(ROOT, 'config.json');
+            try {
+              const file = readConfigObject(configFile);
+              const v2 = (file.socialV2 && typeof file.socialV2 === 'object' && !Array.isArray(file.socialV2)) ? file.socialV2 : {};
+              const prev = String(v2.selfImagePath ?? '').trim();
+              const rel = path.relative(ROOT, savedPath).split(path.sep).join('/');
+              fs.writeFileSync(savedPath, img.buffer);
+              v2.selfImagePath = rel;
+              file.socialV2 = v2;
+              atomicWriteJson(configFile, file);
+              cfg.socialV2 = { ...(cfg.socialV2 ?? {}), selfImagePath: rel };
+              if (prev && path.resolve(ROOT, prev) !== savedPath) {
+                try { const st = fs.statSync(path.resolve(ROOT, prev)); if (st.isFile() && path.dirname(path.resolve(ROOT, prev)) === STATE_DIR && /^self-image\./.test(path.basename(prev))) fs.unlinkSync(path.resolve(ROOT, prev)); } catch {}
+              }
+            } catch (error) {
+              sendJson({ ok: false, error: `保存形象图片失败：${error?.message ?? error}` }, 500);
+              return;
+            }
+            log(`AI 形象图片已从消息 ${messageRef} 设置：${savedPath}`);
+            sendJson({ ok: true, key, source: 'message', messageId: messageRef, selfImagePath: path.relative(ROOT, savedPath).split(path.sep).join('/'), resolved: savedPath, mimeType: mime });
+            return;
+          }
+          const rawPath = String(body.path ?? '').trim();
+          if (!rawPath) {
+            const configFile = path.join(ROOT, 'config.json');
+            const file = readConfigObject(configFile);
+            const v2 = (file.socialV2 && typeof file.socialV2 === 'object' && !Array.isArray(file.socialV2)) ? file.socialV2 : {};
+            v2.selfImagePath = '';
+            file.socialV2 = v2;
+            atomicWriteJson(configFile, file);
+            cfg.socialV2 = { ...(cfg.socialV2 ?? {}), selfImagePath: '' };
+            log('AI 形象图片已恢复默认');
+            sendJson({ ok: true, key, selfImagePath: '', default: true });
+            return;
+          }
+          const cleaned = cleanPathInput(rawPath).value;
+          const resolved = path.isAbsolute(cleaned) ? cleaned : path.join(ROOT, cleaned);
+          const ext = path.extname(resolved).toLowerCase();
+          const IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp']);
+          if (!IMAGE_EXTS.has(ext)) { sendJson({ ok: false, error: '只支持 png/jpg/jpeg/gif/webp/bmp 图片' }, 400); return; }
+          try {
+            if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) { sendJson({ ok: false, error: `图片文件不存在：${resolved}` }, 404); return; }
+            const buf = fs.readFileSync(resolved);
+            if (buf.length > 20 * 1024 * 1024) { sendJson({ ok: false, error: '图片超过 20MB 上限' }, 413); return; }
+            const configFile = path.join(ROOT, 'config.json');
+            const file = readConfigObject(configFile);
+            const v2 = (file.socialV2 && typeof file.socialV2 === 'object' && !Array.isArray(file.socialV2)) ? file.socialV2 : {};
+            v2.selfImagePath = cleaned;
+            file.socialV2 = v2;
+            atomicWriteJson(configFile, file);
+            cfg.socialV2 = { ...(cfg.socialV2 ?? {}), selfImagePath: cleaned };
+            log(`AI 形象图片已设置为：${resolved}`);
+            sendJson({ ok: true, key, selfImagePath: cleaned, resolved, mimeType: detectImageMime(buf) });
+          } catch (error) {
+            sendJson({ ok: false, error: `设置 AI 形象图片失败：${error?.message ?? error}` }, 500);
           }
           return;
         }
@@ -10300,15 +10609,20 @@ function normalizeScreenConfigForUi(raw) {
             const ownerKey = ownerSessionKeyV2();
             if (!ownerKey || key !== ownerKey) { sendJson({ ok: false, error: '看屏幕只能在管理员私聊里用（防止群里别人乱看你的屏幕）' }, 403); return; }
             const screenCfg = { ...SCREEN_DEFAULTS, ...(cfg.socialV2?.screen || {}) };
-            const apiKey = String(screenCfg.apiKey || process.env.DEEPSEEK_API_KEY || '').trim();
-            if (!apiKey) { sendJson({ ok: false, error: '没有可用的 DeepSeek 凭据：请在 config.json 的 socialV2.screen.apiKey 里填写，或设环境变量 DEEPSEEK_API_KEY' }, 502); return; }
+            // 统一走 DSH 的模型提供商：socialV2.screen.provider 指了名字就用 DSH 里那份配置
+            // （baseURL + apiKeyEnv 指向的 Key + 模型），取不到才回落到手填值和旧凭据链。
+            const dshScreen = resolveDshModelProvider(cfg.socialV2?.screen?.provider, 'chat', screenCfg.model);
+            const screenBaseUrl = String(dshScreen.baseUrl || screenCfg.baseUrl || '');
+            const screenModel = String(dshScreen.model || screenCfg.model || '');
+            const apiKey = String(dshScreen.apiKey || screenCfg.apiKey || dshCredentialKey('DEEPSEEK_API_KEY') || process.env.DEEPSEEK_API_KEY || petUpstreamAuth || '').trim();
+            if (!apiKey) { sendJson({ ok: false, error: '没有可用的模型凭据：在控制台「看屏幕」里选一个 DSH 提供商，或填 socialV2.screen.apiKey' }, 502); return; }
             const workDir = path.join(STATE_DIR, 'screen');
             fs.mkdirSync(workDir, { recursive: true });
             const file = path.join(workDir, `shot-${Date.now()}.png`);
             const started = Date.now();
             try {
               const cap = await captureScreen({ outPath: file, ffmpegPath: screenCfg.ffmpegPath, maxWidth: screenCfg.maxWidth, timeoutMs: screenCfg.captureTimeoutMs });
-              const out = await describeImage({ imagePath: file, question: body?.question, apiKey, baseUrl: screenCfg.baseUrl, model: screenCfg.model, timeoutMs: screenCfg.askTimeoutMs, prompt: screenCfg.prompt });
+              const out = await describeImage({ imagePath: file, question: body?.question, apiKey, baseUrl: screenBaseUrl, model: screenModel, timeoutMs: screenCfg.askTimeoutMs, prompt: screenCfg.prompt });
               log(`[screen] ${key} 看屏幕 ${cap.bytes} 字节，${Date.now() - started}ms`);
               sendJson({ ok: true, key, text: out.text, model: out.model, bytes: cap.bytes, ms: Date.now() - started, usage: out.usage });
             } finally {
@@ -10321,6 +10635,11 @@ function normalizeScreenConfigForUi(raw) {
           return;
         }
 
+        // DSH 模型提供商清单：控制台「看屏幕」的视觉模型下拉就吃这个。
+        if (req.method === 'GET' && url.pathname === '/api/socialV2/dsh-providers') {
+          sendJson({ ok: true, providers: listDshProviders({ profile: 'desktop' }) });
+          return;
+        }
         if (url.pathname === '/api/socialV2/screen-config') {
           if (req.method === 'GET') {
             sendJson({ ok: true, screen: normalizeScreenConfigForUi(cfg.socialV2?.screen || {}), toolEnabled: cfg.socialV2?.tools?.seeScreen !== false });
@@ -10348,6 +10667,232 @@ function normalizeScreenConfigForUi(raw) {
           }
         }
 
+        // ── 电脑操作（computer use）：截图 + 鼠标键盘 ──────────────────────────
+        // 硬约束，任何一条不满足都不执行：
+        //   ① socialV2.computer.enabled === true（默认关，控制台开关）
+        //   ② 必须是管理员私聊（key === private:<ownerQQ>）
+        //   ③ 除 act=see 以外，必须有「管理员亲口批准」的限时窗口且动作额度未用尽
+        //   ④ 危险组合键按配置拦掉（Win / Alt+F4 / Ctrl+Alt+Del / Ctrl+Shift+Esc）
+        if (req.method === 'POST' && url.pathname === '/api/socialV2/computer') {
+          try {
+            const body = await readBody();
+            const key = String(body?.key || '');
+            const token = String(body?.token || '');
+            const act = String(body?.act || 'see').toLowerCase();
+            if (!key) { sendJson({ ok: false, error: '缺少 key' }, 400); return; }
+            if (!/^(group|private):\d+$/.test(key)) { sendJson({ ok: false, error: 'key 格式无效' }, 400); return; }
+            const cc = computerConfigV2();
+            if (!cc.enabled) { sendJson({ ok: false, error: '电脑操作功能未启用：工具已经在清单里了，但要在控制台「电脑操作」面板里打开开关（socialV2.computer.enabled=true）才真的能看能操作' }, 403); return; }
+            if (!agentTokenOk(key, token)) { sendJson({ ok: false, error: 'agent token 无效' }, 403); return; }
+            if (!v2SessionAllowed(key)) { sendJson({ ok: false, error: '该会话未启用' }, 403); return; }
+            const ownerKey = ownerSessionKeyV2();
+            if (!ownerKey || key !== ownerKey) { sendJson({ ok: false, error: '电脑操作只能在管理员私聊里用（别人的群/私聊一律不执行）' }, 403); return; }
+            const workDir = path.join(STATE_DIR, 'computer');
+            const psPath = process.env.SystemRoot
+              ? path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+              : '';
+
+            if (act === 'see') {
+              // 看屏幕不要审批。节奏限制从「15 秒冷却」改成「两次看之间要夹一次操作」：
+              // 刚截完还没动手就再截一遍是白烧 token；但做完动作必须能立刻看结果，不该干等。
+              // 例外：距上次看已超过 requireFreshViewMs（默认 60 秒）就不再拦——那时旧观察也过期了，
+              // 而且「动手前先看一眼」本来就要求重看，两边用的是同一个时间窗。
+              const lastSeeAt = Number(computerViewV2?.at || 0);
+              const lastActAt = Number(computerViewV2?.lastActAt || 0);
+              const seenAgeMs = lastSeeAt > 0 ? Date.now() - lastSeeAt : Infinity;
+              if (cc.seeRequireAct && lastSeeAt > 0 && lastActAt <= lastSeeAt && seenAgeMs < cc.seeIdleCooldownMs) {
+                sendJson({ ok: false, error: `刚看过（${Math.round(seenAgeMs / 1000)} 秒前），中间还没做过任何操作。想再看要么先做一次动作、要么等 ${Math.round(cc.seeIdleCooldownMs / 1000)} 秒` }, 429);
+                return;
+              }
+              if (!cc.seeRequireAct && cc.seeMinIntervalMs > 0 && seenAgeMs < cc.seeMinIntervalMs) {
+                sendJson({ ok: false, error: `刚看过（${Math.round(seenAgeMs / 1000)} 秒前），隔 ${Math.round(cc.seeMinIntervalMs / 1000)} 秒才能再看一次` }, 429);
+                return;
+              }
+              fs.mkdirSync(workDir, { recursive: true });
+              const file = path.join(workDir, `shot-${Date.now()}.jpg`);
+              const started = Date.now();
+              try {
+                const probe = await probeScreen({ scriptDir: workDir, psPath: psPath || undefined });
+                await captureDesktop({ outPath: file, ffmpegPath: cc.ffmpegPath, maxWidth: cc.maxWidth });
+                // 截图是缩过的（scale=W:-2），动作要的是真实像素：这里把换算关系记下来，
+                // 后面 AI 用截图坐标下指令，桥按这个比例换成屏幕坐标，省得它自己算错。
+                const shotWidth = cc.maxWidth;
+                const shotHeight = Math.max(2, Math.round(probe.height * shotWidth / probe.width / 2) * 2);
+                // lastActAt 要跨过这次看保留下来：判断「中间有没有做过操作」全靠它。
+                computerViewV2 = { shotWidth, shotHeight, screenWidth: probe.width, screenHeight: probe.height, at: Date.now(), lastActAt: Number(computerViewV2?.lastActAt || 0) };
+                const b64 = fs.readFileSync(file).toString('base64');
+                // 图像识别交给外部视觉模型（复用「看屏幕」那条链路 socialV2.screen），
+                // 把画面翻译成一段文字报给她，省得整张图都进主模型上下文。
+                // 坐标还得靠图来定，所以 describe 模式默认也把图一起带回去；text 模式才真省。
+                const viewMode = String(body?.viewMode || body?.mode || cc.viewMode || 'describe').toLowerCase();
+                let description = '';
+                let visionModel = '';
+                let visionError = '';
+                if (viewMode === 'describe' || viewMode === 'text') {
+                  try {
+                    const screenCfg = { ...SCREEN_DEFAULTS, ...(cfg.socialV2?.screen || {}) };
+                    // 统一走 DSH 提供商：visionProvider 指了名字就按它解析；没指才用
+                    // cc.visionBaseUrl 手填值，再退到「看屏幕」那套。
+                    const dshVision = resolveDshModelProvider(cc.visionProvider || cfg.socialV2?.screen?.provider, 'chat', cc.visionModel || screenCfg.model);
+                    const vBase = String(dshVision.baseUrl || cc.visionBaseUrl || screenCfg.baseUrl || '');
+                    const vModel = String(dshVision.model || cc.visionModel || screenCfg.model || '');
+                    const vPrompt = String(cc.visionPrompt || screenCfg.prompt || '');
+                    // key 由 provider 的 apiKeyEnv 决定（DSH 那份配置里已经把 AGNES_API_KEY 之类指好了），
+                    // 解析不出来才按 baseUrl 归属兜一层，最后才退到手填值。
+                    const isAgnes = /agnes-ai/i.test(vBase);
+                    const apiKey = String(
+                      dshVision.apiKey
+                      || cc.visionApiKey
+                      || (isAgnes ? dshCredentialKey('AGNES_API_KEY') : '')
+                      || screenCfg.apiKey
+                      || dshCredentialKey('DEEPSEEK_API_KEY')
+                      || process.env.DEEPSEEK_API_KEY
+                      || ''
+                    ).trim();
+                    if (!apiKey) throw new Error('没有可用的视觉模型凭据（socialV2.computer.visionApiKey / socialV2.screen.apiKey / DEEPSEEK_API_KEY）');
+                    const seen = await describeImage({ imagePath: file, question: '', apiKey, baseUrl: vBase, model: vModel, timeoutMs: screenCfg.askTimeoutMs, prompt: vPrompt });
+                    description = String(seen.text || '').trim();
+                    visionModel = String(seen.model || screenCfg.model || '');
+                  } catch (error) { visionError = String(error?.message || error).slice(0, 200); }
+                }
+                log(`[computer] ${key} 截屏 ${shotWidth}x${shotHeight}（屏幕 ${probe.width}x${probe.height}）${Date.now() - started}ms mode=${viewMode}${visionModel ? ` vision=${visionModel}` : ''}${visionError ? ` visionErr=${visionError}` : ''}`);
+                const payload = {
+                  ok: true,
+                  shotWidth, shotHeight,
+                  screenWidth: probe.width, screenHeight: probe.height,
+                  cursor: probe.cursor,
+                  window: computerWindowStateV2(),
+                  viewMode,
+                  text: description || (visionError ? `（视觉模型没看成：${visionError}）` : ''),
+                  visionModel: visionModel || undefined,
+                  visionError: visionError || undefined,
+                  note: '点击坐标直接用这张图的像素坐标（桥会按比例换算到真实屏幕）；这一步不消耗动作额度，也不需要审批。'
+                };
+                if (viewMode !== 'text') { payload.image = b64; payload.mimeType = 'image/jpeg'; }
+                sendJson(payload);
+              } finally {
+                try { fs.rmSync(file, { force: true }); } catch {}
+              }
+              return;
+            }
+
+            // 先看后动（硬约束）：动手之前必须 recently 看过一次屏幕，
+            // 让她先判断「他正在开会/打字/全屏看片」这类状态，别一头撞上去。
+            const view = computerViewV2;
+            const viewAgeMs = view && Number.isFinite(Number(view.at)) ? Date.now() - Number(view.at) : Infinity;
+            if (cc.requireFreshViewMs > 0 && viewAgeMs > cc.requireFreshViewMs) {
+              log(`[computer] ${key} 动手前没有近期截图（${Number.isFinite(viewAgeMs) ? Math.round(viewAgeMs / 1000) + ' 秒前' : '从没看过'}）`);
+              sendJson({ ok: false, error: `动手前先 act=see 看一眼他在干什么：${Math.round(cc.requireFreshViewMs / 1000)} 秒内的截图才算数。看清他是在打字、开会还是看视频，再决定这件动作会不会打扰他。` }, 403);
+              return;
+            }
+
+            const win = computerWindowStateV2();
+            if (!win) {
+              const reason = String(body?.reason || '').trim().slice(0, 200);
+              // 她自己可以提一个想用的时长（1~60 分钟）；父亲批准时还能用「同意 N 分钟」再改，
+              // 两者都缺才回落到控制台默认时长。
+              const askedMinutes = (Number.isFinite(Number(body?.minutes)) && Number(body.minutes) > 0)
+                ? Math.max(1, Math.min(60, Math.round(Number(body.minutes))))
+                : 0;
+              const pending = computerApprovalV2.pending;
+              const stale = !pending || Date.now() - Number(pending.at || 0) > Math.max(cc.approvalWindowMs, 1800000);
+              if (stale) {
+                computerApprovalV2.pending = { at: Date.now(), reason, key, askedMinutes };
+                const askShow = askedMinutes > 0 ? askedMinutes : Math.round(cc.approvalWindowMs / 60000);
+                await sendToQQ(ownerKey, `【电脑操作请求】深澜想动你的电脑${reason ? '：' + reason : ''}。\n她想用 ${askShow} 分钟。回「同意」就按这个时长放开（最多 ${cc.maxActionsPerWindow} 个动作）；想给别的时长就回「同意 N 分钟」（1~60）；回别的字就是拒绝。`);
+                log(`[computer] 已向管理员发出授权请求（${reason || '未写原因'}，她想要 ${askShow} 分钟）`);
+              }
+              sendJson({ ok: false, needsApproval: true, error: '还没有授权窗口：我已经在私聊里请求你父亲批准了，等他回「同意」，这一轮先别动手' }, 403);
+              return;
+            }
+
+            const rawActions = Array.isArray(body?.actions) ? body.actions : (body?.action ? [body.action] : []);
+            if (rawActions.length === 0) { sendJson({ ok: false, error: '没有动作（actions 为空）' }, 400); return; }
+            if (rawActions.length > cc.maxActionsPerCall) { sendJson({ ok: false, error: `一次最多 ${cc.maxActionsPerCall} 个动作` }, 400); return; }
+            if (cc.blockDangerousKeys) {
+              for (const a of rawActions) {
+                if (String(a?.act || '').toLowerCase() !== 'key') continue;
+                const why = checkDangerousKeys(a?.keys ?? a?.key, true);
+                if (why) {
+                  log(`[computer] ${key} 拦掉危险组合键：${why}`);
+                  sendJson({ ok: false, error: `拦掉了危险组合键：${why}（要放开请在控制台「电脑操作」面板关掉「拦危险组合键」）` }, 403);
+                  return;
+                }
+              }
+            }
+            const remaining = win.maxActions - win.usedActions;
+            if (rawActions.length > remaining) {
+              sendJson({ ok: false, error: `这个授权窗口只剩 ${remaining} 个动作额度，本次请求 ${rawActions.length} 个` }, 403);
+              return;
+            }
+            const scale = (view && view.shotWidth > 0)
+              ? { x: view.screenWidth / view.shotWidth, y: view.screenHeight / view.shotHeight }
+              : { x: 1, y: 1 };
+            const res = await runActions({
+              scriptDir: workDir,
+              psPath: psPath || undefined,
+              actions: rawActions,
+              scale,
+              intervalMs: COMPUTER_DEFAULTS.intervalMs
+            });
+            const w = computerApprovalV2.window;
+            if (w) w.usedActions += res.executed;
+            // 真的动过了：允许她立刻再看结果（seeRequireAct 只认这个时间戳，不再干等冷却）。
+            if (res.executed > 0 && computerViewV2) computerViewV2.lastActAt = Date.now();
+            log(`[computer] ${key} 执行 ${res.executed}/${rawActions.length} 个动作：` + res.results.map((r) => r.label + (r.ok ? '' : '✗')).join(', '));
+            sendJson({
+              ok: res.lastError === null,
+              executed: res.executed,
+              results: res.results,
+              remainingActions: w ? Math.max(0, w.maxActions - w.usedActions) : 0,
+              windowEndsAt: w ? w.expiresAt : null
+            });
+          } catch (error) {
+            log('[computer] 电脑操作失败:', error?.message ?? error);
+            sendJson({ ok: false, error: `电脑操作失败：${error?.message ?? error}` }, 500);
+          }
+          return;
+        }
+
+        // 电脑操作配置（控制台「电脑操作」面板用它读写；window 字段是当前审批窗口状态）
+        if (url.pathname === '/api/socialV2/computer-config') {
+          if (req.method === 'GET') {
+            sendJson({ ok: true, computer: normalizeComputerConfigForUi() });
+            return;
+          }
+          if (req.method === 'POST') {
+            const body = await readBody();
+            try {
+              const next = validateComputerInput(body?.computer || {});
+              const file = readConfigObject(path.join(ROOT, 'config.json'));
+              file.socialV2 = file.socialV2 || {};
+              file.socialV2.computer = { ...(file.socialV2.computer || {}), ...next };
+              atomicWriteJson(path.join(ROOT, 'config.json'), file);
+              cfg.socialV2 = file.socialV2;
+              if (!next.enabled) closeComputerWindowV2('功能被关闭');
+              log(`控制台：电脑操作设置已更新（${next.enabled ? '启用' : '停用'}，窗口 ${Math.round(next.approvalWindowMs / 60000)} 分钟 / ${next.maxActionsPerWindow} 个动作）`);
+              sendJson({ ok: true, computer: normalizeComputerConfigForUi() });
+            } catch (error) {
+              sendJson({ ok: false, error: String(error?.message || error) }, 400);
+            }
+            return;
+          }
+        }
+
+        // 控制台手动授权 / 撤销（备用通道：正常走 QQ 私聊回「同意」）
+        if (req.method === 'POST' && url.pathname === '/api/socialV2/computer-approve') {
+          const body = await readBody();
+          if (body?.close === true) {
+            closeComputerWindowV2('控制台手动撤销');
+            sendJson({ ok: true, window: null });
+            return;
+          }
+          const minutes = Number(body?.minutes);
+          const ms = Number.isFinite(minutes) && minutes > 0 ? minutes * 60000 : computerConfigV2().approvalWindowMs;
+          openComputerWindowV2(ms, String(body?.reason || '控制台授权').slice(0, 120), 'console');
+          sendJson({ ok: true, window: computerWindowStateV2() });
+          return;
+        }
 if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
           // 图生图临时参考图路径：声明在 try 外，catch 里也能删（try 内的 let 对 catch 不可见）。
           let refTmpFile = '';
@@ -10425,12 +10970,19 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
               fs.writeFileSync(refTmpFile, refBuf);
               refPath = refTmpFile;
             }
-            // 2026-11-15：单次出图也能自己指定宽高比（配合档位式 size）。
+            // 2026-11-15：深澜单次出图也能自己指定宽高比（配合档位式 size）。
             // 单次给 ratio 优先，没给就回落控制台全局配置；只在云端生效（comfy 分支内部会忽略）。
             let ratioArg = String(body?.ratio || '').trim();
             if (ratioArg && !/^\d{1,2}:\d{1,2}$/.test(ratioArg)) { sendJson({ ok: false, error: '宽高比格式应为 1:1、3:4、16:9 这类' }, 400); return; }
             if (!ratioArg) ratioArg = String(drawCfg.ratio || '').trim();
-            const out = await generateImage({ prompt: fullPrompt, style: drawCfg.style, negative: drawCfg.negative, size: String(body?.size || drawCfg.size), ratio: ratioArg, model: drawCfg.model, baseUrl: drawCfg.baseUrl, apiKey: drawCfg.apiKey, timeoutMs: drawCfg.timeoutMs, outDir: path.join(STATE_DIR, 'draw'), referenceImage: refPath, backend: useBackend, comfy: drawCfg.comfy, steps: pickLocalSteps(drawCfg.comfy, {}), ffmpegPath: String(cfg.socialV2?.screen?.ffmpegPath || ''), log });
+            // 2026-12-09（本人要求）：风格提示词谁写由 socialV2.draw.styleMode 定。
+            //   owner = 控制台「风格提示词」那栏（老行为）；agent = 她自己写，用本次调用带的 body.style，
+            //   没写就不加风格词（不是回落到控制台那栏，否则等于没得选）。
+            const styleMode = drawCfg.styleMode === 'agent' ? 'agent' : 'owner';
+            const agentStyle = String(body?.style || '').trim();
+            if (agentStyle.length > 200) { sendJson({ ok: false, error: '风格提示词太长了（最多 200 字）' }, 400); return; }
+            const styleArg = styleMode === 'agent' ? agentStyle : drawCfg.style;
+            const out = await generateImage({ prompt: fullPrompt, style: styleArg, negative: drawCfg.negative, size: String(body?.size || drawCfg.size), ratio: ratioArg, quality: drawCfg.quality, model: drawCfg.model, megapixels: drawCfg.comfy?.megapixels, baseUrl: drawCfg.baseUrl, apiKey: drawCfg.apiKey, timeoutMs: drawCfg.timeoutMs, outDir: path.join(STATE_DIR, 'draw'), referenceImage: refPath, backend: useBackend, comfy: drawCfg.comfy, steps: pickLocalSteps(drawCfg.comfy, {}), ffmpegPath: String(cfg.socialV2?.screen?.ffmpegPath || ''), log });
             // 先留一份 base64 再删文件：这份要回给工具端塞进她的上下文，让她自己看见画成什么样。
             // 缩小到 768 宽再编码（原图 1 MB 左右，直接塞进对话太重，取景/构图照样看得清）。
             let imageB64 = '';
@@ -10674,7 +11226,14 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
         }
         if (url.pathname === '/api/socialV2/draw-config') {
           if (req.method === 'GET') {
-            sendJson({ ok: true, draw: normalizeDrawConfigForUi(cfg.socialV2?.draw || {}), toolEnabled: cfg.socialV2?.tools?.draw !== false });
+            sendJson({
+              ok: true,
+              draw: normalizeDrawConfigForUi(cfg.socialV2?.draw || {}),
+              // 2026-12-09：跨 provider 的可用生图模型清单（agnes 的图像模型 + image-gen 的渠道），
+              // 控制台「云端模型」下拉用它填充，选中哪个就按哪个的地址和 Key 发请求。
+              channels: listDshImageChannels({ profile: String(cfg.socialV2?.draw?.dshProfile || 'desktop') }),
+              toolEnabled: cfg.socialV2?.tools?.draw !== false
+            });
             return;
           }
           if (req.method === 'POST') {
@@ -16958,7 +17517,14 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
     // 避免唤醒 prompt 出现两份黑话表。
     const participationText = formatParticipationV2(st);
     const participationLine = participationText ? `${participationText}\n\n` : '';
-    const antiAiLine = '【反AI味】你不是客服：不用有求必应，可以装傻、已读乱回、拒绝推荐；少用“一绝/真管用/保证/绝对”这类词。\n\n';
+        // 电脑操作只在管理员私聊里露这一句：她自己的回合（正常聊天 / 自由唤醒 / 主动机会）里
+    // 都可以自己决定看一眼主人的屏幕，不用审批、不用问；群里不提示（端点也会拒）。
+    // 总开关没开就完全不提，免得她试了报错。
+    const cuCfg = computerConfigV2();
+    const computerLine = (cuCfg.enabled && ownerKey && key === ownerKey)
+      ? `【看一眼屏幕】想知道主人这会儿在干什么（在打字 / 开会 / 全屏看片 / 空着），可以直接调 qq_computer(act="see") 看一眼：不要审批、不耗额度、也不用问他要不要。看的时候画面会先交给视觉模型翻译成一段文字给你（同时附图，定坐标用）；只想省 token 就传 viewMode="text" 只要文字。节奏上不用干等：做完动作马上就能再看一眼确认结果，只是别在没动手的情况下连着截。看到他在忙就别打扰，等他叫你。真要动手（点击 / 打字）必须是 ${Math.round(cuCfg.requireFreshViewMs / 1000)} 秒内刚看过一眼、并且他批准过一次限时放行，否则桥直接拒。\n\n`
+      : '';
+const antiAiLine = '【反AI味】你不是客服：不用有求必应，可以装傻、已读乱回、拒绝推荐；少用“一绝/真管用/保证/绝对”这类词。\n\n';
     // 空间读评/回评工具只在这里露一次面：不然模型不知道"说说下面有人说话"是可以去读的。
     const qzoneLine = '【空间评论】想知道你那几条说说下面有没有人说话：先 qq_get_qzone_list(key, token) 拿 tid，再 qq_get_qzone_detail(key, token, tid) 读评论，要接话就用 qq_comment_qzone(key, token, tid, text)。这三个只能在管理员私聊里用，QQ 空间接口只能发一级评论——要回某个具体的人，就在话里点出他。别每次唤醒都去刷，想起来、或者刚发过说说时看一眼就够。\n' +
       '【别人的空间】想看别人的空间优先用 qq_qzone_visit(key, token, targetUin, focus)：活交给独立工作区的「QQ 空间助手」，只回你一句概括加建议，不占上下文；要逐条读评论细节时，才用 qq_get_qzone_list / qq_get_qzone_detail 带 targetUin。这三个工具都有可选参数 targetUin（对方 QQ 号），不传就是自己的空间。什么时候可以去看别人的：① 主人明确让你去；② 对方先在你说说下面评论过，你想回访一下。别主动跑去陌生／好友空间找话说，那是骚扰不是社交。给别人的说说评论（target_uin 填对方 QQ）默认是关着的，只有在控制台把「允许评论别人的说说」打开后才发得出去，打不开就老老实实只读。就算开着，一次对话里也别连评好几条，一条就够。\n\n';
@@ -17000,7 +17566,7 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
     if (wcTr.anyMessage) wcTriggers.push('任意消息');
     if (Number(wcTr.probability) > 0) wcTriggers.push(`概率${wcTr.probability}`);
     const wakeLine = `【当前唤醒】${wcMode}，${wcTime}${wcTriggers.length ? `；触发：${wcTriggers.join('/')}` : ''}\n\n`;
-    const base = roleLine + tokenLine + ownerKeyLine + antiAiLine + proactiveLine + qzoneLine + stickerLine + replyLine + crossTopicLine + statusLine + wakeLine + memoryLine + layersLine + participationLine + preSleepLine;
+    const base = roleLine + tokenLine + ownerKeyLine + computerLine + antiAiLine + proactiveLine + qzoneLine + stickerLine + replyLine + crossTopicLine + statusLine + wakeLine + memoryLine + layersLine + participationLine + preSleepLine;
     if (reason === 'bootstrap') {
       return `${base}【引导唤醒】你已接入 QQ 会话 ${key}。\n当前是二代仿真模式：你的文本输出不会自动发送到 QQ，所有发言必须通过工具完成。\n请先调用 qq_get_prompt 查看角色、推荐值、可用工具和状态；有待回应的消息先按首回复节奏处理，最后才用 qq_set_wake_config 设置你希望如何被唤醒。`;
     }
@@ -18198,6 +18764,35 @@ ${lines.join('\n') || '（无）'}`;
     if (!plainContent && !quoteTargetIsSelf) return;
     const isOwner = String(event.user_id) === String(cfg.ownerQQ ?? '');
     const roleState = readRoleState();
+    // 电脑操作审批：管理员在私聊里对【电脑操作请求】回一句同意/拒绝。
+    // 只消费明确的同意/拒绝词；其它内容照常投递给 AI —— 不能因为挂着一条请求就把日常聊天吞掉。
+    if (isOwner && kind === 'private' && computerApprovalV2.pending) {
+      const judge = parseComputerApprovalReply(plainContent);
+      if (judge.approved || judge.rejected) {
+        const pendingReq = computerApprovalV2.pending;
+        computerApprovalV2.pending = null;
+        if (judge.approved) {
+          const ccv = computerConfigV2();
+          // 时长优先级：他在回复里写的 > 她自己请求的 > 控制台默认。
+          const fromOwner = judge.minutes > 0;
+          const fromHer = !fromOwner && Number(pendingReq?.askedMinutes) > 0;
+          const wantMs = fromOwner
+            ? judge.minutes * 60000
+            : (fromHer ? Number(pendingReq.askedMinutes) * 60000 : ccv.approvalWindowMs);
+          openComputerWindowV2(wantMs, String(pendingReq?.reason || ''), 'qq');
+          const shownMin = Math.round(wantMs / 60000);
+          const srcText = fromOwner ? '你指定的' : (fromHer ? '她请求的' : '默认');
+          await sendToQQ(key, `✅ 电脑操作已放行 ${shownMin} 分钟（${srcText}时长，最多 ${ccv.maxActionsPerWindow} 个动作）。到点或额度用完自动收口。`);
+          log(`[computer] 管理员批准电脑操作（${key}）：${shownMin} 分钟（${srcText}时长）`);
+        } else {
+          closeComputerWindowV2('管理员拒绝');
+          await sendToQQ(key, '❌ 已拒绝这次电脑操作请求。');
+          log(`[computer] 管理员拒绝电脑操作（${key}）`);
+        }
+        appendActivity(`${key} ${judge.approved ? '批准' : '拒绝'}了电脑操作请求`);
+        return;
+      }
+    }
 
     // 若该会话有挂起的提问/审批，先当作回答处理（用当前消息自己的文字，不含引用原文）。
     // 审批只有管理员消息会被消费；群友消息不能因为“审批挂起”而被吞掉，应继续走正常处理。
@@ -19974,3 +20569,6 @@ main().catch((error) => {
   console.error('[bridge] 启动失败:', error);
   process.exit(1);
 });
+
+
+

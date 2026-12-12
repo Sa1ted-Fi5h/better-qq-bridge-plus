@@ -9,7 +9,7 @@ export const IMAGE_DEFAULTS = {
   enabled: false,
   // backend='cloud'：走下面的 OpenAI 兼容 images/generations（云端，Agnes）；
   // backend='comfy'：走本机 ComfyUI 的千问模型（src/comfy-local.mjs），不出网、不要 Key。
-  // ★ 2026-11-15 要求给 ai 生图加上这个 comfyui——两者并存，可切换。
+  // ★ 2026-11-15 主人要求「给深澜的 ai 生图功能加上这个 comfyui」——两者并存，可切换。
   backend: 'cloud',
   // source='dsh'：baseUrl / model / apiKey 从 DSH 的 profile 配置读（改 DSH 就跟着变）；
   // source='config'：只用 config.json 里手填的值（老行为，保留给不想动 DSH 的人）。
@@ -19,7 +19,7 @@ export const IMAGE_DEFAULTS = {
   provider: 'agnes',
   // 下面三项是 DSH 读不到时的兜底，不是日常生效值。
   baseUrl: 'https://api.agnes-ai.cn/v1',
-  model: '',
+  model: 'agnes-image-2.5-flash',
   size: '1024x1024',
   timeoutMs: 120000,
   apiKey: '',
@@ -28,7 +28,13 @@ export const IMAGE_DEFAULTS = {
   // 且 withDrawStyle 在 style 为空时无条件回落到它，等于**每一张图都被强制加了二次元风格词**，
   // 云端和 ComfyUI 两条路都走这里，所以两边一样偏。
   // 现在默认留空 = 不加任何风格词，画风由调用方写在 prompt 里自己定。
-  style: ''
+  style: '',
+  // 2026-12-09（本人要求）：风格提示词谁写。
+  //   owner = 用控制台「风格提示词」那栏（下面 style 字段），老行为；
+  //   agent = 让 AI 自己写——她调 qq_draw 时可以带自己的 style 参数，控制台那栏不生效。
+  styleMode: 'owner',
+  // 2026-12-09：gpt-image 系列的画质档（standard/hd/low/medium/high/auto），空=用服务端默认。
+  quality: ''
 };
 
 // 2026-11-15：云端 Agnes Image 2.5 Flash 文档推荐用档位式 size（1K/2K/3K/4K），
@@ -38,6 +44,23 @@ export const IMAGE_DEFAULTS = {
 export const SIZE_TIERS = { '1K': 1024, '2K': 2048, '3K': 3072, '4K': 4096 };
 export const SIZE_TIER_RE = /^[1-4]K$/i;
 export function isSizeTier(size) { return SIZE_TIER_RE.test(String(size || '').trim()); }
+
+// 2026-12-09（本人要求）：gpt-image 系列（Merge AI 的 gpt-image-2.6-sunburst）只认精确尺寸，
+// 没有 ratio 参数。所以在切到这类模型时，把「档位 + 宽高比」换算成分辨率：
+//   1K 4:3 → 1024x768；2K 16:9 → 2048x1152；4K 1:1 → 4096x4096。
+// 口径：长边 = 档位像素（1K=1024/2K=2048/3K=3072/4K=4096），另一边按比例算，取 8 的倍数；
+// 没给比例按 1:1。竖向比例（3:4 / 9:16 / 2:3）时长边是高。
+export function isGptImageModel(model) { return /gpt-image/i.test(String(model || '')); }
+export function tierToResolution(tier, ratio) {
+  const edge = SIZE_TIERS[String(tier || '').trim().toUpperCase()];
+  if (!edge) return '';
+  const m = /(\d+)\s*[:：]\s*(\d+)/.exec(String(ratio || '1:1').trim());
+  const w = m ? Number(m[1]) : 1;
+  const h = m ? Number(m[2]) : 1;
+  if (!w || !h) return '';
+  const fit = (v) => Math.max(64, Math.round(v / 8) * 8);
+  return w >= h ? edge + 'x' + fit(edge * h / w) : fit(edge * w / h) + 'x' + edge;
+}
 
 // 本地 ComfyUI 不认档位，但父亲 2026-11-15 明确「本地也要对应一下」，且「本地 comfyui 不动」= 不改那个文件。
 // 解法：在桥的调用层把档位翻译成精确尺寸再交给本地，comfy-local.mjs 一行不改。
@@ -229,7 +252,7 @@ function withNegative(prompt, negative) {
   return prompt + '。不要出现：' + neg;
 }
 
-async function generateCloudImage({ prompt, size, ratio, model, baseUrl, apiKey, timeoutMs = 120000, outDir, referenceImage, style, negative }) {
+async function generateCloudImage({ prompt, size, ratio, quality, model, baseUrl, apiKey, timeoutMs = 120000, outDir, referenceImage, style, negative }) {
   const text = withNegative(withDrawStyle(prompt, style), negative);
   if (!text) throw new Error('画什么还没说呢（prompt 不能为空）');
   if (!apiKey) throw new Error('还没配置生图 API Key（控制台 → AI 绘画）');
@@ -241,16 +264,27 @@ async function generateCloudImage({ prompt, size, ratio, model, baseUrl, apiKey,
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), Math.max(5000, Number(timeoutMs) || 120000));
   try {
+    const useModel = String(model || IMAGE_DEFAULTS.model);
     const useSize = String(size || '').trim() || IMAGE_DEFAULTS.size;
     const payload = {
-      model: model || IMAGE_DEFAULTS.model,
+      model: useModel,
       prompt: text,
       n: 1,
       size: useSize,
       response_format: 'b64_json'
     };
     // 档位式 size（1K/2K/3K/4K）配合 ratio；精确尺寸（1024x768）时 ratio 无意义，不传。
-    if (isSizeTier(useSize) && ratio) payload.ratio = String(ratio).trim();
+    // 例外：gpt-image 系列只认精确尺寸、没有 ratio，档位先换算成宽高再发。
+    if (isSizeTier(useSize)) {
+      if (isGptImageModel(useModel)) {
+        const dims = tierToResolution(useSize, ratio);
+        if (dims) payload.size = dims;
+      } else if (ratio) {
+        payload.ratio = String(ratio).trim();
+      }
+    }
+    // 画质档只有 gpt-image 系列吃；agnes 没这个参数，传了反而多余。
+    if (quality && isGptImageModel(useModel)) payload.quality = String(quality).trim().toLowerCase();
     if (referenceImage && fs.existsSync(referenceImage)) {
       const buf = fs.readFileSync(referenceImage);
       // 按真实扩展名标 MIME：以前 .webp/.jpg 一律写成 jpeg，字节和声明不符，部分 API 会拒。

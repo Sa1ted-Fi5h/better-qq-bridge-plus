@@ -263,6 +263,7 @@ qq_qzone_visit: 'qzoneReadOthers',
   qq_collect_sticker: 'collectSticker',
   qq_self_sticker: 'selfSticker',
   qq_get_self_image: 'getSelfImage',
+qq_set_self_image: 'setSelfImage',
   qq_sticker_note: 'stickerNote',
   qq_set_sticker_remark: 'setStickerRemark',
   music_search: 'music',
@@ -1463,6 +1464,75 @@ if (cfg.socialV2?.screen?.enabled !== false && cfg.socialV2?.tools?.seeScreen !=
   );
 }
 
+
+// ── 电脑操作（computer use）：截图 + 鼠标键盘 ────────────────────────────────
+// 两层开关，各管各的（用户拍板：工具开关=注册，电脑操作=启用功能）：
+//   ① socialV2.tools.computer === true  → 注册这个工具（她能在清单里看见它）；
+//   ② socialV2.computer.enabled === true → 功能真的可执行（否则每次调用都被桥拒绝）。
+// 两者都故意不是 `!== false`：这张能力缺省必须是**关**，老 config 升级上来不能自动拿到操作鼠标键盘的权限。
+// 开关改动要重启 DSH 才会刷新工具清单。
+if (cfg.socialV2?.tools?.computer === true) {
+  server.tool(
+    'qq_computer',
+    '真的用鼠标键盘操作管理员（父亲）这台电脑：截他的屏、移动/点击/拖拽/滚轮、打字（含中文）、按组合键。⚠ 仅管理员私聊可用，而且每次都得他亲口批准：第一回调用会被拒绝，桥接会替你在私聊里发一条【电脑操作请求】，等他回「同意」才放开一个限时窗口（你可以用 minutes 建议时长，他批准时也能用「同意 N 分钟」改；窗口内不再逐次问，超时就作废）。所以用法是：①动手之前**必须先 act=see 看一眼**（动手时桥会硬性检查：必须在 60 秒内看过一次，否则直接拒绝）——看清他正在打字、开会、全屏看片还是空着，再判断你这件动作会不会打断他；②觉得不打扰才 act=act，并在 reason 里写清你要干什么（他会看到这句再决定批不批）；③被拒是正常的，把原因告诉他然后停手，别反复重试。平时你也可以自己看一眼（不用理由、不用他同意、不耗额度）：做完动作能立刻再看一眼确认结果，没动手的时候别连着截。画面会先交给视觉模型翻译成一段话给你（同时附图方便定坐标），只想省 token 就传 viewMode="text"。看到他在忙就算了，等他自己叫你。坐标直接用截图上的像素坐标（桥接会按比例换成真实屏幕像素），不用自己算。一次最多 20 个动作，按顺序执行，单个失败不中断。只在父亲明确让你操作电脑（点一下、帮我打字、把表单填了）时才用；他没让就别碰鼠标键盘。',
+    {
+      key: z.string().describe('管理员私聊 key：private:<ownerQQ>'),
+      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+      act: z.enum(['see', 'act']).describe('see=看一眼当前屏幕（不消耗额度、不需要审批）；act=真的执行动作（需要审批窗口）'),
+      viewMode: z.enum(['describe', 'image', 'text']).optional().describe('只看 see 时有用：describe（默认）=外面那个视觉模型先把画面翻译成文字告诉你，同时把图也给你（定坐标要用）；image=只给图，你自己看；text=只给文字不给图（最省，但坐标只能靠文字推）'),
+      minutes: z.number().optional().describe('可选：你希望这次放行多久（分钟，1~60）。会写进发给他看的请求消息里，他批准时还能改成别的时长；不填就按控制台默认时长'),
+      reason: z.string().optional().describe('act 时必填：你想干什么、为什么（会原样发到私聊请求他批准）'),
+      actions: z.array(z.object({
+        act: z.string().describe('动作类型：move / click / double / rightclick / drag / scroll / type / key / wait'),
+        x: z.number().optional().describe('x 坐标（截图像素）'),
+        y: z.number().optional().describe('y 坐标（截图像素）'),
+        x2: z.number().optional().describe('drag 的终点 x'),
+        y2: z.number().optional().describe('drag 的终点 y'),
+        button: z.string().optional().describe('click 的键：left/right/middle（默认 left）'),
+        clicks: z.number().optional().describe('点击次数 1~3'),
+        delta: z.number().optional().describe('scroll 的滚动量：±120 为一格，正数向上、负数向下'),
+        text: z.string().optional().describe('type 的文本（支持中文；换行写成 \\n）'),
+        keys: z.string().optional().describe('key 的组合键，如 ctrl+a / enter / alt+tab / shift+tab（Win / Alt+F4 / Ctrl+Alt+Del 会被拦掉）'),
+        ms: z.number().optional().describe('wait 的毫秒数'),
+        steps: z.number().optional().describe('drag 的中间步数，默认 12')
+      }).passthrough()).optional().describe('act 时必填：要执行的动作数组，按顺序执行')
+    },
+    async ({ key, token, act, reason, actions, minutes, viewMode }) => {
+      try {
+        const data = await agentApi('/api/socialV2/computer', {
+          method: 'POST',
+          headers: { 'x-agent-token': token },
+          body: JSON.stringify({ key, token, act, viewMode: viewMode ? String(viewMode) : '', reason: reason ? String(reason) : '', actions: actions ?? [], minutes: minutes ?? 0 }),
+          timeoutMs: 180000
+        });
+        if (act === 'see') {
+          const parts = [
+            '截图 ' + data.shotWidth + 'x' + data.shotHeight + '（真实屏幕 ' + data.screenWidth + 'x' + data.screenHeight + '）',
+            '鼠标在真实坐标 (' + (data.cursor?.x ?? '?') + ',' + (data.cursor?.y ?? '?') + ')',
+            data.window
+              ? ('授权窗口还开着：剩 ' + Math.round((data.window.remainingMs || 0) / 1000) + ' 秒 / ' + (data.window.maxActions - data.window.usedActions) + ' 个动作额度')
+              : '当前没有授权窗口：要动手得先让他回「同意」',
+            data.note || ''
+          ].filter(Boolean);
+          return {
+            content: [
+              { type: 'text', text: parts.join('\n') },
+              { type: 'image', mimeType: data.mimeType || 'image/jpeg', data: String(data.image || '') }
+            ]
+          };
+        }
+        const lines = [];
+        lines.push('执行了 ' + (data.executed ?? 0) + '/' + (Array.isArray(actions) ? actions.length : 0) + ' 个动作');
+        for (const row of (data.results ?? [])) lines.push((row.ok ? '✓ ' : '✗ ') + row.label + (row.error ? ' — ' + row.error : ''));
+        if (data.remainingActions !== undefined) lines.push('窗口剩余动作额度：' + data.remainingActions);
+        if (data.windowEndsAt) lines.push('窗口到期：' + new Date(data.windowEndsAt).toLocaleTimeString());
+        return { content: [{ type: 'text', text: lines.join('\n') }], isError: data.ok === false };
+      } catch (error) {
+        return { content: [{ type: 'text', text: '电脑操作失败：' + String(error?.message ?? error) }], isError: true };
+      }
+    }
+  );
+}
 // ── AI 绘画：qq_draw（云端生图，本地补丁）──────────────────────────────
 if (cfg.socialV2?.draw?.enabled !== false && cfg.socialV2?.tools?.draw !== false) {
   server.tool(
@@ -1476,15 +1546,16 @@ if (cfg.socialV2?.draw?.enabled !== false && cfg.socialV2?.tools?.draw !== false
       ratio: z.string().optional().describe('可选宽高比，仅云端档位式尺寸有效：1:1（默认）/ 3:4 / 4:3 / 16:9 / 9:16 / 2:3 / 3:2 / 21:9；填了就按这次的来，不填用控制台配置'),
       messageId: z.string().optional().describe('图生图：引用聊天里某条带图消息的 messageId / seq（用 qq_get_recent_messages 拿），把那张图当参考图；prompt 里写清楚想改成什么。与 imageUrl 二选一，本项优先'),
       imageUrl: z.string().optional().describe('图生图：一张网络图片的 http(s) URL 当参考图；与 messageId 二选一'),
-      backend: z.string().optional().describe('可选：cloud（云端，快、花钱）/ comfy（本机 ComfyUI，不花钱、8 GB 显存约 55~75 秒）/ auto（默认，看显存和你在不在打游戏自动挑）')
+      backend: z.string().optional().describe('可选：cloud（云端，快、花钱）/ comfy（本机 ComfyUI，不花钱、8 GB 显存约 55~75 秒）/ auto（默认，看显存和你在不在打游戏自动挑）'),
+      style: z.string().optional().describe('可选：你自己的风格提示词（≤200 字），会追加到画面描述后面；只有控制台「风格来源」选「让她自己写」时生效——那时控制台那栏不生效，风格全靠你写，所以该写就写、别浪费'),
     },
-    async ({ key, token, prompt, size, ratio, messageId, imageUrl, backend }) => {
+    async ({ key, token, prompt, size, ratio, messageId, imageUrl, backend, style }) => {
       if (!key || !token) return { content: [{ type: 'text', text: "这次调用没带会话身份（key/token）：如果提示里有【会话令牌】那一行，就把 key 和 token 一起填上再调；没有的话，用你自己房间里的脚本（在房间里跑）：node room\\\\tools\\\\qq-self.mjs signature \\\"一句话\\\" / post \\\"正文\\\" / draw \\\"画什么\\\" --to <QQ号>（list 看配额）。" }], isError: true };
       try {
         const data = await agentApi('/api/socialV2/draw', {
           method: 'POST',
           headers: { 'x-agent-token': token },
-          body: JSON.stringify({ key, token, prompt: String(prompt || ''), size: size ? String(size) : '', ratio: ratio ? String(ratio) : '', messageId: messageId ? String(messageId) : '', imageUrl: imageUrl ? String(imageUrl) : '', backend: backend ? String(backend) : '' }),
+          body: JSON.stringify({ key, token, prompt: String(prompt || ''), size: size ? String(size) : '', style: style ? String(style) : '', ratio: ratio ? String(ratio) : '', messageId: messageId ? String(messageId) : '', imageUrl: imageUrl ? String(imageUrl) : '', backend: backend ? String(backend) : '' }),
           // 本地 ComfyUI 首次要拉起来加载 13 GB 模型，180 秒不够，放到 10 分钟。
           timeoutMs: 600000
         });
@@ -1919,6 +1990,46 @@ if (cfg.socialV2?.tools?.getSelfImage !== false) {
         };
       } catch (error) {
         return { content: [{ type: 'text', text: `获取形象图片失败：${error?.message ?? error}` }], isError: true };
+      }
+    }
+  );
+}
+
+if (cfg.socialV2?.tools?.setSelfImage !== false) {
+  server.tool(
+    'qq_set_self_image',
+    '把管理员（父亲）在 QQ 里发的那张图片设成你自己的 Q 版形象：传那条消息的消息 id（messageId），工具会从这条消息里取图。也支持传 path 指定自己硬盘上的图片绝对路径（空字符串 = 恢复默认）。设置后 qq_get_self_image 立即返回新图。图片限 png/jpg/jpeg/gif/webp/bmp、20MB 以内。',
+    {
+      key: z.string().describe('会话 key，格式 group:群号 或 private:QQ号'),
+      token: z.string().describe('会话令牌（见唤醒提示中的【会话令牌】）'),
+      messageId: z.union([z.number(), z.string()]).optional().describe('管理员发的那张图片的消息 id（优先用这个，从该消息取图设为形象）'),
+      path: z.string().optional().describe('图片绝对路径或相对桥根目录的路径；空字符串 = 恢复默认。不传 messageId 时才用这个')
+    },
+    async ({ key, token, messageId, path: imagePath }) => {
+      try {
+        const body = { key };
+        if (messageId !== undefined && messageId !== null && String(messageId).trim() !== '') {
+          body.messageId = String(messageId);
+        } else {
+          body.path = imagePath ?? '';
+        }
+        const data = await agentApi('/api/socialV2/self-image', {
+          method: 'POST',
+          body: JSON.stringify(body),
+          headers: { 'x-agent-token': token },
+          timeoutMs: 30000
+        });
+        if (data?.ok === false) {
+          return { content: [{ type: 'text', text: `设置形象图片失败：${data?.error || '未知'}` }], isError: true };
+        }
+        const text = data?.default
+          ? '形象图片已恢复默认。'
+          : data?.source === 'message'
+            ? '形象图片已设成你刚发的那张图。'
+            : `形象图片已设置为：${data?.resolved || data?.selfImagePath || imagePath}`;
+        return { content: [{ type: 'text', text }] };
+      } catch (error) {
+        return { content: [{ type: 'text', text: `设置形象图片失败：${error?.message ?? error}` }], isError: true };
       }
     }
   );
@@ -3422,3 +3533,4 @@ server.tool(
     }
   }
 );
+

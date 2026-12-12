@@ -2195,7 +2195,15 @@ button:active:not(:disabled) {
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="sendSticker"> <span><b>qq_send_sticker</b><span class="meta">发送收藏表情（一条消息只能一张，不能带文字）</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="collectSticker"> <span><b>qq_collect_sticker</b><span class="meta">AI 偶尔收藏别人发的表情并写简短备注</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="selfSticker"> <span><b>qq_self_sticker</b><span class="meta">AI 自己给自己画收藏表情（自动/云端/本机三态出图 → 收进收藏表情，每小时最多 6 张）</span></span></label>
-        <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getSelfImage"> <span><b>qq_get_self_image</b><span class="meta">查看自己的默认 Q 版形象图片</span></span></label>
+        <label class="v2-tool-item"><input type="checkbox" data-v2-tool="getSelfImage"> <span><b>qq_get_self_image</b><span class="meta">查看自己的形象图片（来源可在下方自定义）</span></span></label>
+
+        <div class="row" style="margin:6px 0 10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <label style="min-width:120px"><b>形象图片路径</b></label>
+          <input type="text" id="v2SelfImagePath" placeholder="粘贴图片绝对路径，留空 = 默认 assets/deepseek娘.png" style="flex:1;min-width:280px">
+          <button id="v2SelfImageSet" class="small">设置</button>
+          <button id="v2SelfImageReset" class="small">恢复默认</button>
+          <span class="meta" id="v2SelfImageMsg"></span>
+        </div>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="stickerNote"> <span><b>qq_sticker_note</b><span class="meta">给表情记录本地含义/标签/用法</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="setStickerRemark"> <span><b>qq_set_sticker_remark</b><span class="meta">修改 QQ 官方表情备注（默认禁用，慎用）</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="ttsVoice"> <span><b>qq_say</b><span class="meta">语音合成后发语音条（GPT-SoVITS；需 socialV2.tts.enabled=true 且有参考音频）</span></span></label>
@@ -2203,6 +2211,7 @@ button:active:not(:disabled) {
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="postQzone"> <span><b>qq_post_qzone</b><span class="meta">AI 发 QQ 空间说说（仅管理员私聊；可见范围按 socialV2.qzone.ugcRight，默认好友可见）。配图可以直接引用聊天记录里已有的图片（messageId），也可以现画或给图片地址</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="music"> <span><b>music_search / music_listen</b><span class="meta">找歌（只读）：按关键词/歌手搜歌，返回歌名、歌手、时长、封面、可点开的链接，还能取一段歌词和几条热评；也可以是「真的听一小段」——抓 8~30 秒音频，给出这段的歌词、响度/节奏统计和频谱图、波形图（平台只给试听的歌会写明只能听到哪一段）。不播放、不外放、不连播；哪一步失败会说明是搜索、取歌词、取评论还是下载/画图/转写</span></span></label>
         <label class="v2-tool-item"><input type="checkbox" data-v2-tool="selfShare"> <span><b>自主分享（好友/群聊）</b><span class="meta">允许 AI 把觉得有意思的视频分享给白名单好友或群（发封面图 + b23.tv 短链）。挑不到特别合适的人时可以随机挑一位好友或一个群（不重复同一个人、不同时丢给多人）。关闭后不能再自己往外推；你明确让它发给某人/某个群时仍然可以</span></span></label>
+<label class="v2-tool-item"><input type="checkbox" data-v2-tool="computer"> <span><b>qq_computer</b><span class="meta">电脑操作：看屏幕 + 点鼠标/敲键盘（默认关）。这里勾上只是<b>注册工具</b>（她能在清单里看见）；真要执行还得在下面「电脑操作」面板里启用功能</span></span></label>
       </div>
       <div class="meta" style="margin-top:6px">二代黑话学习：AI 可用 <code>qq_slang_submit</code> 提交陌生词，也可由桥接自动提取；管理员在「黑话词库」页面筛选确认后，词条会自动写入黑话提示词并注入 <code>qq_get_prompt</code> 与后续唤醒。</div>
 
@@ -2321,18 +2330,11 @@ button:active:not(:disabled) {
       </label>
       <div class="row" style="margin-top:8px">
         <label style="flex:0 0 auto">视觉模型</label>
-        <input id="screenModel" placeholder="deepseek-v4-flash-vision-exp" style="flex:0 1 260px">
+        <select id="screenModel" style="flex:0 1 340px"></select>
         <label style="flex:0 0 auto">最大宽度</label>
         <input type="number" id="screenMaxWidth" min="640" max="3840" step="80" style="flex:0 1 100px">
       </div>
-      <div class="row" style="margin-top:6px">
-        <label style="flex:0 0 auto">服务地址</label>
-        <input id="screenBaseUrl" placeholder="https://api.deepseek.com" style="flex:1 1 240px">
-      </div>
-      <div class="row" style="margin-top:6px">
-        <label style="flex:0 0 auto">API Key</label>
-        <input type="password" id="screenApiKey" placeholder="留空则沿用环境变量里的 key" style="flex:1 1 260px">
-      </div>
+      <div class="meta" style="margin-top:4px">下拉里是 DSH「模型提供商」里配的全部模型（按 provider 分组）。服务地址和 API Key 不用填：选中的 provider 决定地址，Key 由 provider 的 apiKeyEnv 从 .credentials.yaml 取，改 DSH 这边就跟着变。</div>
       <div class="row" style="margin-top:6px">
         <label style="flex:0 0 auto">提示词</label>
         <textarea id="screenPrompt" rows="2" style="flex:1 1 320px"></textarea>
@@ -2342,6 +2344,33 @@ button:active:not(:disabled) {
         <span class="meta" id="screenMsg"></span>
       </div>
       <div class="meta">截屏用 GPT-SoVITS 的 ffmpeg（gdigrab），截图只写临时文件、看完即删。保存后立即生效；工具要进 AI 清单需重启 DSH。</div>
+      </div></details>
+
+<details class="settings-group"><summary>电脑操作（qq_computer：截图 + 鼠标键盘，只有你能批）</summary><div class="settings-content">
+      <div class="meta" id="computerStatus">加载中…</div>
+      <label class="row" style="margin-top:8px">
+        <input type="checkbox" id="computerEnabled" style="flex:0 0 auto">
+        <span>启用电脑操作（注册 <code>qq_computer</code> 工具；仅限管理员私聊，且每次动手前都要你在私聊回一句「同意」）</span>
+      </label>
+      <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px">
+        <label style="flex:0 0 auto">授权时长（分钟）</label>
+        <input type="number" id="computerWindowMin" min="1" max="60" step="1" style="flex:0 1 90px">
+        <label style="flex:0 0 auto">窗口内动作上限</label>
+        <input type="number" id="computerMaxActions" min="1" max="1000" step="10" style="flex:0 1 100px">
+        <label style="flex:0 0 auto">单次动作上限</label>
+        <input type="number" id="computerMaxPerCall" min="1" max="50" step="1" style="flex:0 1 80px">
+      </div>
+      <label class="row" style="margin-top:6px">
+        <input type="checkbox" id="computerBlockKeys" style="flex:0 0 auto">
+        <span>拦危险组合键（Win / Alt+F4 / Ctrl+Alt+Del / Ctrl+Shift+Esc）</span>
+      </label>
+      <div class="row" style="margin-top:8px">
+        <button id="computerSave">保存电脑操作设置</button>
+        <button id="computerApprove" class="small">现在放行 3 分钟</button>
+        <button id="computerRevoke" class="small">撤销窗口</button>
+        <span class="meta" id="computerMsg"></span>
+      </div>
+      <div class="meta">⚠ 这个能力能让 AI 在你电脑上点鼠标、打字、看你的屏幕。三重闸：①只有 <code>private:你的QQ</code> 那一个私聊能用；②每一轮动手前都要你在私聊回一句「同意」才放开一个限时窗口（她会先提一个想用的时长，你回「同意 20 分钟」就能改成你要的，1~60 分钟），窗口一超时/额度用完就作废；③窗口内每个动作都写进桥接日志（<code>[computer]</code>）。这个开关只决定<b>功能能不能真的跑</b>；工具本身还要在上面「工具开关」里勾上 qq_computer 才会注册进她的清单，两边都开才完整可用。动手前桥会硬性要求她 60 秒内看过一次屏幕（先看清你在干什么，免得打断你）；平时她也可以自己看一眼，做完动作能立刻再看，没动手时不让她连着截。看屏幕的画面默认交给「看屏幕」面板里配的那个视觉模型翻译成文字再给她（同时附图方便定坐标），想让她自己看就设 viewMode=image，只给文字就设 viewMode=text。这几个值在 config.json 的 socialV2.computer 里（requireFreshViewMs / seeRequireAct / seeIdleCooldownMs / seeMinIntervalMs / viewMode），面板没有输入框。开关改完要重启 DSH，工具才会进 AI 的工具清单。</div>
       </div></details>
 
 <details class="settings-group">
@@ -2396,29 +2425,17 @@ button:active:not(:disabled) {
             </label>
             <div class="meta" id="drawComfyInfo">本机 ComfyUI：不出网、不要 Key；8 GB 显存大约 55~75 秒一张。判断依据只看<b>有主窗口</b>的进程（后台常驻的 Steam/WeGame 不算在玩游戏），显存/利用率读 nvidia-smi。</div>
           </div>
-          <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px">
-            <label style="flex:0 0 auto">配置来源</label>
-            <select id="drawSource" style="flex:0 0 220px">
-              <option value="dsh">读 DSH 配置（推荐）</option>
-              <option value="config">手动填写</option>
-            </select>
-            <label style="flex:0 0 auto">DSH provider</label>
-            <input type="text" id="drawDshProvider" placeholder="agnes" style="flex:0 0 140px">
-            <label style="flex:0 0 auto">profile</label>
-            <input type="text" id="drawDshProfile" placeholder="desktop" style="flex:0 0 120px">
-          </div>
           <div class="meta" id="drawDshInfo" style="margin-top:6px"></div>
+          <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px">
+            <label style="flex:0 0 auto">云端模型</label>
+            <select id="drawModel" style="flex:1 1 320px"></select>
+            <span class="meta" id="drawModelHint" style="flex:1 1 200px">选项来自 DSH 里所有能出图的通道；选中哪个就用哪个的地址和 Key</span>
+          </div>
           <label class="row" style="margin-top:8px">
             <input type="checkbox" id="drawEnabled" style="flex:0 0 auto">
             <span>启用绘画工具（qq_draw）</span>
           </label>
-          <div class="row" style="margin-top:8px;flex-wrap:wrap;gap:8px">
-            <label style="flex:0 0 auto">服务地址</label>
-            <input type="text" id="drawBaseUrl" placeholder="source=dsh 时留空即可，由 DSH 提供" style="flex:1 1 320px">
-          </div>
           <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:8px">
-            <label style="flex:0 0 auto">模型</label>
-            <select id="drawModel" style="flex:1 1 240px"></select>
             <label style="flex:0 0 auto">尺寸</label>
             <input type="text" id="drawSize" list="drawSizePresets" placeholder="1K / 2K / 3K / 4K 或 1024x1024" style="flex:0 0 170px" title="云端 Agnes Image 2.5 Flash 推荐档位 1K/2K/3K/4K；也兼容 1024x1024 这类精确尺寸。本地 ComfyUI 会把档位换算成像素。">
             <datalist id="drawSizePresets">
@@ -2435,22 +2452,39 @@ button:active:not(:disabled) {
             <input type="number" id="drawTimeout" min="10" max="600" step="1" style="flex:0 0 90px">
           </div>
           <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:8px">
+            <label style="flex:0 0 auto">画质</label>
+            <select id="drawQuality" style="flex:0 0 180px">
+              <option value="">服务端默认（standard）</option>
+              <option value="standard">standard</option>
+              <option value="hd">hd</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high</option>
+              <option value="auto">auto</option>
+            </select>
+            <span class="meta" style="flex:1 1 240px">gpt-image 系列才带这个参数，agnes 的模型忽略</span>
+          </div>
+          <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:8px">
             <label style="flex:0 0 auto">风格提示词</label>
             <input type="text" id="drawStyle" placeholder="追加到每条提示词后面，留空则不加" style="flex:1 1 420px">
+          </div>
+          <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:8px">
+            <label style="flex:0 0 auto">风格来源</label>
+            <select id="drawStyleMode" style="flex:0 0 260px" title="选「让她自己写」时，上面那栏不生效；她调 qq_draw 时用自己的 style 参数带风格词">
+              <option value="owner">用上面那栏我写的</option>
+              <option value="agent">让她自己写</option>
+            </select>
+            <span class="meta" style="flex:1 1 260px">「让她自己写」= 上面那栏不参与，AI 画图时自己带风格词</span>
           </div>
           <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:8px">
             <label style="flex:0 0 auto">负面提示词</label>
             <input type="text" id="drawNegative" placeholder="不希望画里出现的东西；本机 ComfyUI 走真负面通道，云端折成「不要出现」；留空则不加" style="flex:1 1 420px">
           </div>
-          <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:8px">
-            <label style="flex:0 0 auto">API Key</label>
-            <input type="password" id="drawApiKey" placeholder="Key 用你自己的（存在桥接 config 里）；这里填了会覆盖，留空沿用已保存的" style="flex:1 1 320px">
-          </div>
           <div class="row" style="margin-top:8px">
             <button id="drawSave">保存绘画设置</button>
             <span class="meta" id="drawMsg"></span>
           </div>
-          <div class="meta">云端后端=POST /v1/images/generations（OpenAI 兼容）。配置来源=「读 DSH 配置」时，服务地址、图像模型从 DSH 的 <code>profiles/&lt;profile&gt;/cordis.patch.yml</code>（provider 定义）读取，改 DSH 就跟着变；Key 始终用本页填的那把，读不到 DSH 才回落到手填值。</div>
+          <div class="meta">云端后端=POST /v1/images/generations（OpenAI 兼容）。配置来源=「读 DSH 配置」时，服务地址、图像模型从 DSH 的 <code>profiles/&lt;profile&gt;/cordis.patch.yml</code>（provider 定义）读，Key 从 <code>.credentials.yaml</code> 的 refs 读，改 DSH 就跟着变。</div>
           <div class="meta">本机 ComfyUI 后端：只连 127.0.0.1，不出网、不要 Key，走 Qwen-Image 2.1（与 DSH 的千问生图同一个 workflow、同一批模型）；关停只杀「正监听该端口且命令行含 comfy…main.py」的进程，空闲 0 分钟=不自动关。</div>
         </div>
       </details>
@@ -2545,6 +2579,11 @@ button:active:not(:disabled) {
           <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:8px">
             <label style="flex:0 0 auto">负面提示词</label>
             <input type="text" id="selfStickerNegative" placeholder="表情专属；留空=不加（比如别再压卡通，表情本来就该是卡通的）" style="flex:1 1 420px">
+          </div>
+          <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:8px">
+            <label style="flex:0 0 auto">参考图</label>
+            <input type="text" id="selfStickerReferenceImage" placeholder="assets/deepseek娘.png；留空=纯文生图" style="flex:1 1 420px">
+            <span class="meta" id="selfStickerRefHint"></span>
           </div>
           <div class="row" style="margin-top:8px">
             <button id="selfStickerSave">保存表情设置</button>
@@ -4808,23 +4847,63 @@ function screenMsg(text, ok) {
 
 function screenReadForm() {
   const num = Number(document.getElementById('screenMaxWidth')?.value);
+  // 下拉的 value 是 `provider|model`：选一次就把「用哪个 DSH 提供商」和「用哪个模型」一起定下来。
+  const raw = String(document.getElementById('screenModel')?.value || '');
+  const cut = raw.indexOf('|');
   return {
     enabled: document.getElementById('screenEnabled')?.checked === true,
-    model: (document.getElementById('screenModel')?.value || '').trim(),
+    provider: cut >= 0 ? raw.slice(0, cut) : '',
+    model: cut >= 0 ? raw.slice(cut + 1) : raw,
     maxWidth: Number.isFinite(num) ? num : 0,
-    baseUrl: (document.getElementById('screenBaseUrl')?.value || '').trim(),
     prompt: (document.getElementById('screenPrompt')?.value || '').trim(),
-    apiKey: (document.getElementById('screenApiKey')?.value || '').trim(),
   };
+}
+
+let dshProvidersCache = [];
+let dshProvidersLoaded = false;
+async function ensureDshProviders() {
+  if (dshProvidersLoaded) return dshProvidersCache;
+  try {
+    const r = await api('/api/socialV2/dsh-providers');
+    dshProvidersCache = Array.isArray(r.providers) ? r.providers : [];
+  } catch { dshProvidersCache = []; }
+  dshProvidersLoaded = true;
+  return dshProvidersCache;
+}
+function fillScreenModels(provider, model) {
+  const sel = document.getElementById('screenModel');
+  if (!sel) return;
+  const want = provider ? provider + '|' + model : model;
+  sel.innerHTML = '';
+  let matched = false;
+  for (const p of dshProvidersCache) {
+    if (!Array.isArray(p.models) || !p.models.length) continue;
+    const g = document.createElement('optgroup');
+    g.label = p.id + (p.hasKey ? '' : '（缺 key）');
+    for (const m of p.models) {
+      const o = document.createElement('option');
+      o.value = p.id + '|' + m;
+      o.textContent = m;
+      if ((p.id + '|' + m) === want) { o.selected = true; matched = true; }
+      g.appendChild(o);
+    }
+    sel.appendChild(g);
+  }
+  if (!matched && model) {
+    const o = document.createElement('option');
+    o.value = (provider || '') + '|' + model;
+    o.textContent = model + '（当前配置，不在 DSH 列表里）';
+    o.selected = true;
+    sel.insertBefore(o, sel.firstChild);
+  }
 }
 
 function screenApplyForm(s) {
   const set = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
   const chk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = !!val; };
   chk('screenEnabled', s.enabled !== false);
-  set('screenModel', s.model || '');
+  fillScreenModels(s.provider || '', s.model || '');
   set('screenMaxWidth', s.maxWidth || 1600);
-  set('screenBaseUrl', s.baseUrl || '');
   set('screenPrompt', s.prompt || '');
 }
 
@@ -4836,6 +4915,11 @@ function drawMsg(text, ok) {
 }
 
 function drawReadForm() {
+  // 选了具体模型就跟着它所属的 provider 走：agnes 的模型用 agnes 的地址和 Key，
+  // image-gen 的模型用中转站渠道；provider 输入框只是没选模型时的兜底。
+  const modelEl = document.getElementById('drawModel');
+  const modelPick = (modelEl?.value || '').trim();
+  const modelPickProvider = modelPick ? ((modelEl?.selectedOptions?.[0]?.dataset?.provider) || '') : '';
   const num = (id, d) => {
     const v = Number(document.getElementById(id)?.value);
     return Number.isFinite(v) && document.getElementById(id)?.value !== '' ? v : d;
@@ -4859,15 +4943,17 @@ function drawReadForm() {
       autoStart: document.getElementById('drawComfyAutoStart')?.checked === true,
       idleShutdownMs: num('drawComfyIdle', 5) * 60000
     },
-    source: document.getElementById('drawSource')?.value || 'dsh',
-    dshProvider: (document.getElementById('drawDshProvider')?.value || '').trim() || 'agnes',
-    dshProfile: (document.getElementById('drawDshProfile')?.value || '').trim() || 'desktop',
+    source: 'dsh',
+    dshProvider: modelPickProvider || 'agnes',
+    dshProfile: 'desktop',
     baseUrl: (document.getElementById('drawBaseUrl')?.value || '').trim(),
-    model: (document.getElementById('drawModel')?.value || '').trim(),
+    model: modelPick,
     size: (document.getElementById('drawSize')?.value || '').trim(),
     ratio: (document.getElementById('drawRatio')?.value || '').trim(),
+    quality: (document.getElementById('drawQuality')?.value || '').trim(),
     timeoutMs: num('drawTimeout', 120) * 1000,
     style: (document.getElementById('drawStyle')?.value || '').trim(),
+    styleMode: document.getElementById('drawStyleMode')?.value || 'owner',
     negative: (document.getElementById('drawNegative')?.value || '').trim(),
     apiKey: (document.getElementById('drawApiKey')?.value || '').trim(),
   };
@@ -4893,15 +4979,14 @@ function drawApplyForm(d) {
   set('drawComfyIdle', Math.round((Number.isFinite(Number(cm.idleShutdownMs)) ? Number(cm.idleShutdownMs) : 300000) / 60000));
   chk('drawComfyAutoStart', cm.autoStart !== false);
   drawToggleBackend();
-  set('drawSource', d.source === 'config' ? 'config' : 'dsh');
-  set('drawDshProvider', d.dshProvider || 'agnes');
-  set('drawDshProfile', d.dshProfile || 'desktop');
   set('drawBaseUrl', d.baseUrl || '');
   set('drawModel', d.model || '');
   set('drawSize', d.size || '1024x1024');
   set('drawRatio', d.ratio || '');
+  set('drawQuality', d.quality || '');
   set('drawTimeout', Math.round((Number(d.timeoutMs) || 120000) / 1000));
   set('drawStyle', d.style || '');
+  set('drawStyleMode', d.styleMode === 'agent' ? 'agent' : 'owner');
   set('drawNegative', d.negative || '');
   set('drawApiKey', '');
 }
@@ -4915,10 +5000,6 @@ function drawToggleBackend() {
   const needCloud = be !== 'comfy';
   const box = document.getElementById('drawComfyBox');
   if (box) box.style.display = needComfy ? '' : 'none';
-  for (const id of ['drawSource', 'drawDshProvider', 'drawDshProfile']) {
-    const el = document.getElementById(id);
-    if (el) el.disabled = !needCloud;
-  }
   for (const id of ['drawBaseUrl', 'drawModel', 'drawApiKey']) {
     const el = document.getElementById(id);
     if (el) el.disabled = !needCloud;
@@ -4927,14 +5008,31 @@ function drawToggleBackend() {
 }
 
 function drawToggleSource() {
+  // 配置来源固定读 DSH，地址/模型/Key 都由「云端模型」下拉选定的 provider 决定，这里只管本地 ComfyUI 的启用态。
   const comfy = String(document.getElementById('drawBackend')?.value || 'auto') === 'comfy';
-  const dsh = (document.getElementById('drawSource')?.value || 'dsh') !== 'config';
-  for (const id of ['drawBaseUrl']) {
-    const el = document.getElementById(id);
-    if (el) el.disabled = dsh || comfy;
-  }
   const key = document.getElementById('drawApiKey');
   if (key) key.disabled = comfy;
+}
+
+// 「云端模型」下拉：选项来自 DSH 里所有生图通道（agnes 的图像模型 + image-gen 渠道）。
+// value=模型 id，data-provider=它所属的 DSH provider；选中后按这个 provider 取地址和 Key。
+function fillDrawModelSelect(el, channels, current) {
+  if (!el) return;
+  el.innerHTML = '';
+  const auto = document.createElement('option');
+  auto.value = '';
+  auto.textContent = '（自动挑）';
+  el.appendChild(auto);
+  for (const ch of Array.isArray(channels) ? channels : []) {
+    for (const id of Array.isArray(ch.models) ? ch.models : []) {
+      const opt = document.createElement('option');
+      opt.value = String(id);
+      opt.dataset.provider = String(ch.provider || '');
+      opt.textContent = ch.provider + ' · ' + id + (ch.keySet === false ? '（无 Key）' : '');
+      el.appendChild(opt);
+    }
+  }
+  el.value = String(current || '');
 }
 
 // 模型下拉：选项来自 DSH 的模型清单；空选项=让 DSH 自动挑。
@@ -4955,7 +5053,7 @@ async function loadDrawCfg() {
   try {
     const r = await api('/api/socialV2/draw-config');
     const d = r.draw || {};
-    fillModelSelect(document.getElementById('drawModel'), (d.dsh || {}).models, d.model);
+    fillDrawModelSelect(document.getElementById('drawModel'), r.channels, d.model);
     drawApplyForm(d);
     drawToggleSource();
     const st = document.getElementById('drawStatus');
@@ -4964,7 +5062,7 @@ async function loadDrawCfg() {
     if (dshInfo) {
       if (d.source === 'dsh') {
         dshInfo.textContent = dsh.ok
-          ? `DSH 配置：${dsh.provider} · ${dsh.baseUrl} · 图像模型 ${dsh.model}（Key 用你自己的，不读 DSH）`
+          ? `DSH 配置：${dsh.provider} · ${dsh.baseUrl} · 图像模型 ${dsh.model}（Key 走 DSH 凭据）`
           : `DSH 配置读不到：${dsh.error || '未知原因'}（回落到手填值；Key 仍用你自己的）`;
       } else {
         dshInfo.textContent = '配置来源=手动填写：服务地址 / 模型 / Key 只用下面的值。';
@@ -5002,7 +5100,6 @@ async function saveDrawCfg() {
 }
 
 document.getElementById('drawSave')?.addEventListener('click', () => { saveDrawCfg(); });
-document.getElementById('drawSource')?.addEventListener('change', () => { drawToggleSource(); });
 document.getElementById('drawBackend')?.addEventListener('change', () => { drawToggleBackend(); });
 
 // ── 说说配图（socialV2.qzoneIllustration）───────────────────────────────────
@@ -5099,7 +5196,8 @@ function selfStickerReadForm() {
     perHour: num('selfStickerPerHour', 6),
     backend: (document.getElementById('selfStickerBackend')?.value || 'auto'),
     style: (document.getElementById('selfStickerStyle')?.value || '').trim(),
-    negative: (document.getElementById('selfStickerNegative')?.value || '').trim()
+    negative: (document.getElementById('selfStickerNegative')?.value || '').trim(),
+    referenceImage: (document.getElementById('selfStickerReferenceImage')?.value || '').trim()
   };
 }
 
@@ -5124,6 +5222,13 @@ function selfStickerApplyForm(s) {
   }
   set('selfStickerStyle', s.style || '');
   set('selfStickerNegative', s.negative || '');
+  set('selfStickerReferenceImage', s.referenceImage || '');
+  const rh = document.getElementById('selfStickerRefHint');
+  if (rh) {
+    rh.textContent = (s.referenceImage || '')
+      ? (s.referenceImageExists ? '这张图在，画表情时会当图生图输入' : '⚠ 文件不存在：' + (s.referenceImageResolved || ''))
+      : '留空 = 纯文生图';
+  }
 }
 
 async function loadSelfStickerCfg() {
@@ -5134,10 +5239,16 @@ async function loadSelfStickerCfg() {
     const st = document.getElementById('selfStickerStatus');
     if (st) {
       const styleHint = s.style ? '自定义风格' : ('沿用绘画风格：' + (s.drawStyle ? s.drawStyle.slice(0, 40) + '…' : '（未设，等于不加）'));
+      const refHint = s.referenceImage
+        ? (s.referenceImageExists ? '参考图 ' + s.referenceImage : '参考图缺失 ' + s.referenceImage)
+        : '无参考图（纯文生图）';
+      const backendHint = s.backend === 'comfy' ? '只走本机 ComfyUI，不出网、不花钱'
+        : (s.backend === 'cloud' ? '只走云端（花钱）'
+          : '自动（显存松/没在打游戏走本机，否则走云端）');
       st.textContent = '工具 qq_self_sticker：' + (r.toolEnabled ? '已启用' : '未启用')
         + '；行为：' + (s.enabled === false ? '已关闭（她不画）' : '开启')
         + '；' + s.steps + ' 步 / ' + s.size + ' / 每小时最多 ' + s.perHour + ' 张 / ' + styleHint
-        + '；只走本机 ComfyUI，不出网、不花钱';
+        + '；' + backendHint + '；' + refHint;
     }
   } catch (error) {
     const st = document.getElementById('selfStickerStatus');
@@ -5200,7 +5311,7 @@ function videoGenApplyForm(d) {
   set('videoGenDshProvider', d.dshProvider || 'agnes');
   set('videoGenDshProfile', d.dshProfile || 'desktop');
   set('videoGenBaseUrl', d.baseUrl || '');
-  set('videoGenModel', d.model || '');
+  set('videoGenModel', d.model || 'agnes-video-2.5');
   set('videoGenMode', d.mode || 'text');
   set('videoGenSeconds', Number(d.seconds) || 5);
   set('videoGenSize', d.size || '720P');
@@ -5309,13 +5420,14 @@ document.getElementById('musicClear')?.addEventListener('click', () => { saveMus
 
 async function loadScreenCfg() {
   try {
+    await ensureDshProviders();
     const r = await api('/api/socialV2/screen-config');
     screenApplyForm(r.screen || {});
     const st = document.getElementById('screenStatus');
     if (st) {
       const s = r.screen || {};
-      const src = s.apiKeySource === 'config' ? '配置文件' : (s.apiKeySource === 'env' ? '环境变量' : '未配置');
-      st.textContent = `工具 qq_see_screen：${r.toolEnabled ? '已启用' : '未启用'}；模型 ${s.model || '?'}；最大宽度 ${s.maxWidth || 1600}；API Key：${src}`;
+      const src = s.provider ? 'DSH 提供商 ' + s.provider : (s.apiKeySource === 'config' ? '配置文件' : (s.apiKeySource === 'env' ? '环境变量' : (s.apiKeySource === 'pet' ? '桌宠凭据' : '未配置')));
+      st.textContent = `工具 qq_see_screen：${r.toolEnabled ? '已启用' : '未启用'}；模型 ${s.model || '?'}；最大宽度 ${s.maxWidth || 1600}；来源：${src}`;
     }
   } catch (error) {
     const st = document.getElementById('screenStatus');
@@ -5331,6 +5443,97 @@ async function saveScreenCfg() {
   await loadScreenCfg();
   return r;
 }
+
+// ── 电脑操作（qq_computer）─────────────────────────────────────────────────
+let computerCfgCurrent = {};
+function computerMsg(text, ok) {
+  const el = document.getElementById('computerMsg');
+  if (!el) return;
+  el.textContent = text || '';
+  el.className = ok === undefined ? 'meta' : (ok ? 'meta ok' : 'meta err');
+}
+function computerApplyForm(c) {
+  computerCfgCurrent = c || {};
+  const set = (id, val) => { const el = document.getElementById(id); if (el) el.value = val; };
+  const chk = (id, val) => { const el = document.getElementById(id); if (el) el.checked = !!val; };
+  chk('computerEnabled', c && c.enabled === true);
+  set('computerWindowMin', Math.round((Number(c && c.approvalWindowMs) || 180000) / 60000));
+  set('computerMaxActions', Number(c && c.maxActionsPerWindow) || 200);
+  set('computerMaxPerCall', Number(c && c.maxActionsPerCall) || 20);
+  chk('computerBlockKeys', c && c.blockDangerousKeys !== false);
+}
+function computerReadForm() {
+  const num = (id, d) => { const v = Number(document.getElementById(id)?.value); return Number.isFinite(v) && v > 0 ? v : d; };
+  return {
+    enabled: document.getElementById('computerEnabled')?.checked === true,
+    maxWidth: Number(computerCfgCurrent.maxWidth) || 1600,
+    ffmpegPath: String(computerCfgCurrent.ffmpegPath || ''),
+    approvalWindowMs: Math.round(num('computerWindowMin', 3) * 60000),
+    maxActionsPerWindow: Math.round(num('computerMaxActions', 200)),
+    maxActionsPerCall: Math.round(num('computerMaxPerCall', 20)),
+    blockDangerousKeys: document.getElementById('computerBlockKeys')?.checked === true,
+    // 面板里没有输入框的两个参数：原样带回，免得每次保存都被默认值覆盖。
+    seeMinIntervalMs: Number(computerCfgCurrent.seeMinIntervalMs) || 0,
+    seeIdleCooldownMs: Number(computerCfgCurrent.seeIdleCooldownMs ?? 5000),
+    requireFreshViewMs: Number(computerCfgCurrent.requireFreshViewMs) || 60000,
+    // 以下字段面板没有输入框，原样带回，免得保存时被默认值清掉。
+    seeRequireAct: computerCfgCurrent.seeRequireAct !== false,
+    viewMode: computerCfgCurrent.viewMode || 'describe',
+    visionProvider: computerCfgCurrent.visionProvider || '',
+    visionBaseUrl: computerCfgCurrent.visionBaseUrl || '',
+    visionModel: computerCfgCurrent.visionModel || '',
+    visionApiKey: computerCfgCurrent.visionApiKey || '',
+    visionPrompt: computerCfgCurrent.visionPrompt || ''
+  };
+}
+async function loadComputerCfg() {
+  try {
+    const r = await api('/api/socialV2/computer-config');
+    computerApplyForm(r.computer || {});
+    const st = document.getElementById('computerStatus');
+    if (st) {
+      const c = r.computer || {};
+      const w = c.window;
+      st.textContent = '工具 qq_computer：' + (c.enabled ? '已启用（改开关后需重启 DSH 才进工具清单）' : '未启用')
+        + '；授权 ' + Math.round((Number(c.approvalWindowMs) || 180000) / 60000) + ' 分钟 / 最多 ' + (Number(c.maxActionsPerWindow) || 200) + ' 个动作'
+        + (w ? ('；当前窗口还剩 ' + Math.round((w.remainingMs || 0) / 1000) + ' 秒 / ' + Math.max(0, (w.maxActions || 0) - (w.usedActions || 0)) + ' 个额度') : '；当前没有打开的窗口');
+    }
+  } catch (error) {
+    const st = document.getElementById('computerStatus');
+    if (st) st.textContent = '加载失败：' + (error?.message ?? error);
+  }
+}
+async function saveComputerCfg() {
+  const form = computerReadForm();
+  const r = await api('/api/socialV2/computer-config', 'POST', { computer: form });
+  if (!r.ok) throw new Error(r.error || '保存失败');
+  computerApplyForm(r.computer || {});
+  await loadComputerCfg();
+  return r;
+}
+document.getElementById('computerSave')?.addEventListener('click', () => {
+  computerMsg('保存中…');
+  saveComputerCfg().then(() => computerMsg('已保存', true)).catch((e) => computerMsg(e?.message ?? String(e), false));
+});
+document.getElementById('computerApprove')?.addEventListener('click', async () => {
+  try {
+    // 放多久跟着面板里「授权时长」走，不写死 —— 改了面板参数这个按钮也跟着变。
+    const mins = Math.max(1, Math.min(60, Math.round(Number(document.getElementById('computerWindowMin')?.value) || 3)));
+    const r = await api('/api/socialV2/computer-approve', 'POST', { minutes: mins, reason: '控制台放行' });
+    if (!r.ok) throw new Error(r.error || '放行失败');
+    await loadComputerCfg();
+    computerMsg('已放行 ' + mins + ' 分钟', true);
+  } catch (error) { computerMsg(error?.message ?? String(error), false); }
+});
+document.getElementById('computerRevoke')?.addEventListener('click', async () => {
+  try {
+    const r = await api('/api/socialV2/computer-approve', 'POST', { close: true });
+    if (!r.ok) throw new Error(r.error || '撤销失败');
+    await loadComputerCfg();
+    computerMsg('窗口已撤销', true);
+  } catch (error) { computerMsg(error?.message ?? String(error), false); }
+});
+window.addEventListener('load', () => { void loadComputerCfg(); });
 
 document.getElementById('screenSave')?.addEventListener('click', () => {
   screenMsg('保存中…');
@@ -5987,8 +6190,13 @@ async function loadV2Config() {
     document.getElementById('v2AgentPreset').value = c.agentPreset || '';
     document.getElementById('v2ProvideRecommendations').checked = c.provideRecommendations !== false;
     document.querySelectorAll('[data-v2-tool]').forEach(el => {
-      el.checked = (c.tools && c.tools[el.dataset.v2Tool] !== false);
+      // 绝大多数工具是「缺省=开」；computer 反过来——只有显式 true 才勾上（危险能力不能默认给）。
+      el.checked = el.dataset.v2Tool === 'computer'
+        ? (c.tools && c.tools.computer === true)
+        : (c.tools && c.tools[el.dataset.v2Tool] !== false);
     });
+    const sip = document.getElementById('v2SelfImagePath');
+    if (sip) sip.value = c.selfImagePath || '';
     document.getElementById('v2KickAutoGroups').value = Array.isArray(c.kickAutonomousGroups) ? c.kickAutonomousGroups.join(',') : '';
   document.getElementById('v2MuteGroups').value = Array.isArray(c.muteGroups) ? c.muteGroups.join(',') : '';
   document.getElementById('v2MuteAutoGroups').value = Array.isArray(c.muteAutonomousGroups) ? c.muteAutonomousGroups.join(',') : '';
@@ -6593,6 +6801,25 @@ document.getElementById('v2SessionSelect').addEventListener('change', (ev) => {
 
 document.getElementById('v2ConfigSave').addEventListener('click', saveV2Config);
 document.getElementById('v2ConfigSaveTop').addEventListener('click', saveV2Config);
+document.getElementById('v2SelfImageSet')?.addEventListener('click', async () => {
+  const msg = document.getElementById('v2SelfImageMsg');
+  const p = document.getElementById('v2SelfImagePath').value.trim();
+  if (!p) { msg.textContent = '路径不能为空；要恢复默认请点「恢复默认」'; msg.className = 'meta err'; return; }
+  try {
+    const r = await api('/api/socialV2/self-image', 'POST', { path: p });
+    msg.textContent = r.ok ? ('✅ 已设置：' + (r.resolved || r.selfImagePath)) : ('❌ ' + (r.error || '失败'));
+    msg.className = r.ok ? 'meta ok' : 'meta err';
+  } catch (err) { msg.textContent = '❌ ' + err.message; msg.className = 'meta err'; }
+});
+document.getElementById('v2SelfImageReset')?.addEventListener('click', async () => {
+  const msg = document.getElementById('v2SelfImageMsg');
+  try {
+    const r = await api('/api/socialV2/self-image', 'POST', { path: '' });
+    msg.textContent = r.ok ? '✅ 已恢复默认形象' : ('❌ ' + (r.error || '失败'));
+    msg.className = r.ok ? 'meta ok' : 'meta err';
+    if (r.ok) document.getElementById('v2SelfImagePath').value = '';
+  } catch (err) { msg.textContent = '❌ ' + err.message; msg.className = 'meta err'; }
+});
 async function refreshV2Activity() {
   try {
     const r = await api('/api/socialV2/activity');
@@ -7843,3 +8070,6 @@ setInterval(() => { if (currentConsolePage !== 'usage') return; refreshUsage(); 
 </script>
 </body>
 </html>
+
+
+

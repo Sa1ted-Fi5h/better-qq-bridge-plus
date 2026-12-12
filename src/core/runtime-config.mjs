@@ -199,7 +199,8 @@ export function parseRuntimeConfig(file, configPath = 'config.json') {
         setStickerRemark: false,
         stickerNote: true,
         collectSticker: true,
-        getSelfImage: true
+        getSelfImage: true,
+        setSelfImage: true
       },
       wake: {
         defaultMode: 'diving',
