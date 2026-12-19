@@ -1,6 +1,6 @@
 # QQ Bridge Plus
 
-![version](https://img.shields.io/badge/version-1.0.1-blue)
+![version](https://img.shields.io/badge/version-1.1.0-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/platform-Windows%2011%20x64-lightgrey)
 ![dsh 0.2.1-rc.2](https://img.shields.io/badge/DSH-0.2.1--rc.2-orange) ![dsh 0.2.2-rc5](https://img.shields.io/badge/DSH-0.2.2--rc5-orange)
@@ -52,7 +52,9 @@ QQ Bridge Plus 把一台真实登录的 QQ 账号接到 DeepSeek Harness（下�
 - 按会话选模型 + 控制台模型管理。全局默认在控制台「运行总览」的「DSH 模型与思考强度」区改；每个会话在「会话与审批」点「改模型」单独指定提供方、模型和思考强度，没指定的跟随全局，支持多个会话同时展开、定时刷新不打断编辑。`模型管理.bat` 是终端备用入口，菜单从 DSH 模型目录动态读，改完原子写回 `config.json` 并尝试热生效，失败会如实说“需要重启”。
 - 语音：`qq_say`（GPT-SoVITS 合成语音条）与 `qq_voice_text`（QQ 自带转写优先，失败退回本地 Whisper）。
 - 视频理解 `qq_get_video`：抽帧交视觉模型 + ffmpeg 提音轨交 Whisper 转写，兼容视频段/伪装成图片的 mp4/文件形式的 mp4。
-- 看屏幕 `qq_see_screen`：gdigrab 截图 + 视觉模型，仅管理员私聊可用。
+- 看屏幕 `qq_see_screen`：gdigrab 截图 + 视觉模型，仅管理员私聊可用；视觉模型可统一引用 DSH「模型提供商」的名字，控制台从模型目录里选。
+- 电脑操作 `qq_computer`：管理员批准后真的动鼠标键盘——移动、点击、拖拽、滚轮、打字、组合键。仅管理员私聊，动手前要求先看一眼屏幕，做完能立刻再看一眼核对结果。
+- 设置形象 `qq_set_self_image`：管理员在 QQ 发一张图就行，智能体用那条消息的 `messageId` 把它设成自己的形象；也能直接给本机路径，传空串恢复默认。
 - 查当前时间 `qq_get_time`：返回真实北京时间（到分钟），解决唤醒快照只给了被叫醒那一刻、之后过了多久全靠猜的问题。
 - 投递前清洗孤立代理项：消息文本被截断到 emoji 代理对中间时，会在请求体里留下残缺转义、导致部分模型通道报 400；现在落单的代理项统一换成 U+FFFD，完整 emoji 不受影响。
 - 四层记忆：SQLite 长期事件 + 滚动摘要 + 自身发言记录 + 唤醒注入，附 `qq_memory_recall` / `qq_memory_remember` 与控制台「记忆管理」。
@@ -197,8 +199,22 @@ QQ Bridge Plus 把一台真实登录的 QQ 账号接到 DeepSeek Harness（下�
 ### 看屏幕 `qq_see_screen`
 
 - 用 ffmpeg gdigrab 截当前屏幕（最大宽 1600）→ 视觉模型，用文字说明屏幕上是什么。
-- **仅管理员私聊可用**，群里会被拒。API Key 优先级：`socialV2.screen.apiKey` → 环境变量 `DEEPSEEK_API_KEY`。
-- 控制台「看屏幕」面板可配模型、最大宽度、服务地址与提示词；截图用完即删，不落盘。
+- **仅管理员私聊可用**，群里会被拒。
+- 视觉模型走 DSH：`socialV2.screen.provider` 填 provider 名（agnes / qianfan / volc-ark / merge-ai …），地址与 Key 由 DSH 那份配置给，桥接不存明文 Key；留空才回落到手填的 `baseUrl` / `model` / `apiKey` 或环境变量 `DEEPSEEK_API_KEY`。
+- 控制台「看屏幕」面板的提供方与模型是两个下拉框，列表直接从 DSH 模型目录读；截图用完即删，不落盘。
+
+### 电脑操作 `qq_computer`
+
+- 截图（看屏那套）→ 视觉模型先说成一段话 → 模型据此给动作，桥接按像素坐标下发。一批最多 20 个动作、间隔 60ms。
+- **四重闸**：①`socialV2.tools.computer` 打开才注册工具，`socialV2.computer.enabled` 打开才真能执行，两个都缺省关；②只有管理员私聊；③动作必须落在管理员回「同意」时开出的一段限时窗口里（默认 3 分钟 / 200 个动作，内存态，重启桥即失效），智能体可以建议时长，管理员的「同意 N 分钟」优先；④动手前 60 秒内必须先看过一眼屏幕。
+- 看屏不审批、不耗额度；连续看要夹一次真实操作，没做过动作时两次看最小间隔 5 秒。`viewMode` 三档：describe（默认，先说成一段话）/ image（只给图）/ text（只给文字，省 token）。
+- Win / Alt+F4 / Ctrl+Alt+Del / Ctrl+Shift+Esc 默认拦掉。功能开关在控制台「电脑操作」面板，注册开关在工具开关组，改完要重启 DSH 才刷新工具清单。
+
+### 设置形象 `qq_set_self_image`
+
+- 管理员在 QQ 发一张图，智能体把那条消息设成自己的形象：桥接按 `messageId` 自己取字节（不把消息里的原始地址交给网关），存进 `state/self-image.<ext>`，`socialV2.selfImagePath` 指向它。
+- 也支持给本机绝对路径；传空串恢复默认（`assets/deepseek娘.png`）。限 png / jpg / jpeg / gif / webp / bmp，单张 20MB。
+- 控制台「二代仿真」页有路径输入框、设置与恢复默认按钮。
 
 ### 四层记忆
 
@@ -251,7 +267,7 @@ QQ Bridge Plus 把一台真实登录的 QQ 账号接到 DeepSeek Harness（下�
 
 ### 控制台新增设置
 
-工具开关、语音合成、视频理解、看屏幕、AI 绘画（配置来源可选「读 DSH 配置」或「手动填写」）、AI 视频（同上）、自我表达、定时开关、人格绑定、记忆管理，都在 `http://127.0.0.1:3100` 的侧栏里。
+工具开关、语音合成、视频理解、看屏幕、电脑操作（注册工具与启用功能两层开关、审批窗口）、形象路径、AI 绘画（配置来源可选「读 DSH 配置」或「手动填写」）、AI 视频（同上）、自我表达、定时开关、人格绑定、记忆管理，都在 `http://127.0.0.1:3100` 的侧栏里。
 
 ## 已知限制
 

@@ -1,5 +1,23 @@
 # 更新日志
 
+## 1.1.0
+
+### 新增
+
+- **电脑操作 `qq_computer`**：管理员批准后真的动鼠标键盘——移动、点击、拖拽、滚轮、打字、组合键。两层开关（工具注册 / 功能启用）都缺省关，仅管理员私聊，动作要落在管理员回「同意」开出的限时窗口里，动手前 60 秒内必须先看过一眼屏幕。看屏分 `describe` / `image` / `text` 三档，Win、Alt+F4、Ctrl+Alt+Del、Ctrl+Shift+Esc 默认拦掉。
+- **设置形象 `qq_set_self_image`**：管理员在 QQ 发一张图，`messageId` 指过去就把那张设成她的形象；也支持本机绝对路径，传空串恢复默认。限 png/jpg/jpeg/gif/webp/bmp、单张 20MB，控制台「二代仿真」页有路径框与恢复按钮。
+
+### 重构
+
+- 视觉模型统一走 DSH「模型提供商」：看屏幕与电脑操作的看屏都只填 provider 名，地址与 Key 交给 DSH 侧配置，桥接不存明文 Key；控制台改成 provider / model 两个下拉框，新增 `GET /api/socialV2/dsh-providers` 供列表。
+- AI 绘画：`qq_draw` 支持单次指定 `ratio`（8 档）、`quality` 与 `styleMode`，`resolveDrawRuntime` 的 Key 可回落 DSH；`image-gen.mjs` 同步升级。
+- 画表情的参考图独立成 `socialV2.selfSticker.referenceImage`，不再借用 `draw` 那一套。
+- `src/dsh-models.mjs` 覆盖为全量目录，补 `listDshProviders` / `listDshImageChannels`。
+
+### 修复
+
+- 自由唤醒间隔设了不生效：`set_wake_config` 写入新值后只影响下一轮排期，旧定时器仍按老值跑。现在值真的变了就立刻取消并按新值重排（只在值变时重排，避免每轮醒来都往后推）。
+
 ## 1.0.1
 
 - 移除依赖外部软件的功能：删掉 Drama3 长语音后端（控制台面板、桥内自动启停/合成链路、`scripts/drama3-service.ps1`）与 `_bench_sv.py`；长语音不再由本项目自带，短句语音仍走 GPT-SoVITS。
