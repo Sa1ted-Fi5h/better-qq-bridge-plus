@@ -2,7 +2,7 @@
 
 ## 环境与验证
 
-- 主要使用环境是 Windows、DSH Desktop 和 OneBot v11 网关（SnowLuma 或 NeroNet，二选一）。目前只在 Windows 11 x64 + DSH Desktop 0.2.1-rc.2 上做过实机验证；DSH 0.20 在 0.2.1 的改动之后没有重新跑完整回归，macOS 和 Linux 从没上过真机，这三类都不支持。换别的 DSH 构建、模型供应商或网络环境，不保证端到端跑得通；升级 DSH 或网关（SnowLuma / NeroNet）之后要重新测一遍。具体范围见[兼容性与支持范围](COMPATIBILITY.md)。
+- 主要使用环境是 Windows、DSH Desktop 和 OneBot v11 网关（SnowLuma 或 NeroNet，二选一）。目前只在 Windows 11 x64 + DSH Desktop 0.2.1-rc.2 和 0.2.2-rc5 上做过实机验证；DSH 0.20 在 0.2.1 的改动之后没有重新跑完整回归，DSH 0.3.0-rc.2 相对 0.2.2 有破坏性改动且本版未安装、未验证，macOS 和 Linux 从没上过真机，这几类都不支持。换别的 DSH 构建、模型供应商或网络环境，不保证端到端跑得通；升级 DSH 或网关（SnowLuma / NeroNet）之后要重新测一遍。具体范围见[兼容性与支持范围](COMPATIBILITY.md)。
 - 自动化测试通过只能证明覆盖到的条件；不能代替真实 QQ 登录、消息收发、模型调用和长时间运行测试。
 - QQ 客户端重启后可能需要重新接入或注入网关（SnowLuma / NeroNet）。桥接无法保证在关机、休眠或上游未接入期间完整接收消息；内存队列也不能代替持久消息队列。
 - 连接端口可能被占用或被系统限制；变更端口后需要让所选网关（SnowLuma / NeroNet）与桥接配置一致。

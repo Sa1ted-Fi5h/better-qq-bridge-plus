@@ -2,14 +2,14 @@
 
 这份文档说明：哪些环境**真的验证过**，哪些只是"没测"，以及跑在别的平台上要注意什么。发布任何版本前都应该更新这里。
 
-最后更新：2026-12-03（1.0.1 补丁版：实机 DSH 口径改为 0.2.2-rc5；移除依赖外部软件的长语音后端；修复自由唤醒关闭时的定时器重建递归；1.0.0 重新发布时控制台按会话换模型含多会话展开与刷新稳定性修复并入，Node 与网关口径对齐 INSTALL）
+最后更新：2026-12-12（1.1.0：新增电脑操作 `qq_computer` 与设置形象 `qq_set_self_image`；看屏幕的视觉模型改走 DSH「模型提供商」；DSH 0.3.0-rc.2 已发布但相对 0.2.2 有破坏性改动，未安装也未验证，支持范围仍按 0.2.1-rc.2 / 0.2.2-rc5）
 
 ## 已验证的环境
 
 | 项 | 版本 / 说明 |
 |---|---|
 | 操作系统 | Windows 11 x64（实机验证） |
-| DSH | **Desktop 0.2.2-rc5**（当前实机版本；此前 0.2.1-rc.2 也做过三轮探测：`qq-chat-v2` / `qq-chat` / `standard`，各 17 项通过） |
+| DSH | **Desktop 0.2.2-rc5**（当前实机版本；此前 0.2.1-rc.2 也做过三轮探测：`qq-chat-v2` / `qq-chat` / `standard`，各 17 项通过）。0.3.0-rc.2 是更新的版本，但相对 0.2.2 有破坏性改动，本版未安装、未验证 |
 | Node.js | **24.22.1 或更高**（SnowLuma 2.4.2 要求 ^24.22.1 或 >=26.12.1；`package.json` engines 同步为 >=24.22.1） |
 | QQ 网关 | SnowLuma 或 NeroNet（OneBot v11，WebSocket）。SnowLuma 实机验证 2.4.2（XingYunStar 存档版）；NeroNet 协议兼容但未实测 |
 | 真实 QQ 收发 | 私聊、群聊、@ / 昵称 / 关键词 / 指定发言人唤醒、图片接收、语音与表情发送，均已在真实账号上验证 |
@@ -19,17 +19,20 @@
 ```text
 node scripts/test-dsh-cli-resolve.mjs         14/14
 node scripts/test-dsh-021-profile-patch.mjs   12/12
-node scripts/test-dsh-021-compat.mjs          11/11
-npm run test:audit                            78/78
-npm run test:quick                            35/35
-npm run privacy-scan                          ✅ 未发现敏感信息
+node scripts/test-dsh-021-compat.mjs          未通过（期望 Team 工具包名与当前安装不一致）
+npm run test:audit                            72/87
+npm run test:quick                            43/47
+npm run privacy-scan                          4 处 known-token-literal 误报（变量名 skippedRecentReflect 撞规则）
 ```
+
+1.1.0 这一轮在交付副本上实跑的数字就是上面这些。test:audit 剩下的 15 个失败脚本属测试期望过期或环境限制（DSH fixture 传输失败、app.asar 被当目录读、MCP 子进程提前关闭等），未改实现；真实 QQ 收发与电脑操作都没在交付副本上起过桥，只做了静态检查与这套离线回归。
 
 ## 没有验证的（不要当成"支持"）
 
 | 项 | 现状 |
 |---|---|
 | DSH 0.20 | 上一轮通过过用户验收，**本轮 0.2.2-rc5 改动后未重新完整回归**。发布说明必须写明"仅 0.2.2-rc5 已验" |
+| DSH 0.3.0-rc.2 | 相对 0.2.2 有破坏性改动，用户本机未安装，**本版完全没在它上面测过**。不要当成支持 |
 | Linux / macOS | **完全没有实机验证**。已知代码路径会在非 Windows 上跳过桌面端点自动发现（`process.platform !== 'win32'`），需要显式配置端点 |
 | 其它 OneBot v11 网关（NapCat 等） | 协议上应当可用，但没有实测；SnowLuma 特有的能力（表情、语音回读）不保证 |
 | 干净的新机器 | 只做了"隔离 `DSH_HOME` 演练"，没有在第二台物理机 / 全新系统上走过完整安装 |

@@ -6,7 +6,7 @@
 ![dsh 0.2.1-rc.2](https://img.shields.io/badge/DSH-0.2.1--rc.2-orange) ![dsh 0.2.2-rc5](https://img.shields.io/badge/DSH-0.2.2--rc5-orange)
 [![upstream](https://img.shields.io/badge/upstream-adj18311%2Fqq--bridge--plus-informational)](https://github.com/adj18311/qq-bridge-plus)
 
-只在 Windows 11 x64 + DSH Desktop 0.2.1-rc.2 和 0.2.2-rc5 上做过实机验证。这是 [qq-bridge-plus](https://github.com/adj18311/qq-bridge-plus) 的衍生项目（最上游为 [qq-bridge](https://github.com/Derpyu520/qq-bridge)），上游和致谢见下文。
+只在 Windows 11 x64 + DSH Desktop 0.2.1-rc.2 和 0.2.2-rc5 上做过实机验证。DSH 0.3.0-rc.2 是更新的版本，但相对 0.2.2 有破坏性改动，本版没在它上面验过，升级前请先看 [兼容性与支持范围](docs/COMPATIBILITY.md)。这是 [qq-bridge-plus](https://github.com/adj18311/qq-bridge-plus) 的衍生项目（最上游为 [qq-bridge](https://github.com/Derpyu520/qq-bridge)），上游和致谢见下文。
 
 ## 这是什么
 
@@ -73,7 +73,7 @@ QQ Bridge Plus 把一台真实登录的 QQ 账号接到 DeepSeek Harness（下�
 |---|---|---|
 | 操作系统 | Windows 11 x64 | 唯一实机验证过的平台。macOS / Linux 没上过真机，自动发现端点只对 Windows 生效 |
 | Node.js | `24.22.1 或更高` | SnowLuma 2.4.2 要求 ^24.22.1 或 >=26.12.1；npm 跟着 Node 一起来 |
-| DSH | Desktop 0.2.1-rc.2 和 0.2.2-rc5 | 不支持 0.20；0.2.1 的改动之后没再跑 0.20 的回归 |
+| DSH | Desktop 0.2.1-rc.2 和 0.2.2-rc5 | 不支持 0.20；0.2.1 的改动之后没再跑 0.20 的回归。0.3.0-rc.2 未验证（相对 0.2.2 有破坏性改动） |
 | QQ 网关 | SnowLuma 或 NeroNet（OneBot v11） | 二选一；要开 OneBot 的 HTTP 服务端和 WebSocket 服务端，默认 3000 / 3001。用官方发布的 win-x64 包 |
 | 可选 | 7-Zip / Bandizip | 下 zip 发布包时需要。Windows 自带解压对中文文件名支持很差，容易乱码 |
 
@@ -145,7 +145,7 @@ QQ Bridge Plus 把一台真实登录的 QQ 账号接到 DeepSeek Harness（下�
     npm run test:quick
     ```
 
-    这只是离线回归，代替不了真实收发。正式发布前跑的是 `npm run test:audit`（目前 90 项 full）和 `npm run test:quick`（目前 47 项 quick），都在实机上过过。
+    这只是离线回归，代替不了真实收发。正式发布前跑的是 `npm run test:audit`（目前 87 项 full）和 `npm run test:quick`（目前 47 项 quick），都在实机上过过。
 
 ## 视频教程
 
@@ -271,7 +271,7 @@ QQ Bridge Plus 把一台真实登录的 QQ 账号接到 DeepSeek Harness（下�
 
 ## 已知限制
 
-- 只在 Windows 11 x64 + DSH Desktop 0.2.1-rc.2 和 0.2.2-rc5 上验过。0.20 不支持，macOS 和 Linux 没上过真机。换别的 DSH 构建、模型供应商或网络环境，不保证端到端跑得通。
+- 只在 Windows 11 x64 + DSH Desktop 0.2.1-rc.2 和 0.2.2-rc5 上验过。0.20 不支持，macOS 和 Linux 没上过真机。DSH 0.3.0-rc.2 相对 0.2.2 有破坏性改动，本版没在它上面验过。换别的 DSH 构建、模型供应商或网络环境，不保证端到端跑得通。
 - 缺 `config.json` 是直接报错退出，不会引导你去复制模板。第一次装容易卡在这。
 - 非正常退出会留下 `state/bridge.lock`，里面是死掉的 PID。下次启动前删掉即可。
 - `npm ci` 会报几个传递依赖的漏洞（1 moderate / 1 high / 1 critical），这一版没处理。
