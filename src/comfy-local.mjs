@@ -324,7 +324,7 @@ export async function findComfyProcess(raw) {
     const pid = Number.parseInt(pidText, 10);
     if (!Number.isFinite(pid) || pid <= 0) return null;
     const cli = await runPowerShell(
-      "(Get-CimInstance Win32_Process -Filter " + '"' + "ProcessId=" + "'" + " + pid + " + '"' + '"' + ").CommandLine",
+      "(Get-CimInstance Win32_Process -Filter 'ProcessId=" + Number(pid) + "').CommandLine",
       20000
     );
     const cmd = String(cli || '');
