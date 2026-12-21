@@ -236,8 +236,8 @@
       }
     },
     "voice": {
-      "enabled": true,
-      "dir": "",
+      "enabled": false,
+      "dir": "audio",
       "maxSeconds": 300,
       "maxBytes": 20971520,
       "maxPerMinute": 2,

@@ -18,9 +18,10 @@ console.log('## 元素 ID');
 const ids = [...html.matchAll(/\sid="([A-Za-z0-9_-]+)"/g)].map((m) => m[1]);
 const dups = [...new Set(ids.filter((v, i) => ids.indexOf(v) !== i))];
 ok(dups.length === 0, 'ID 唯一', dups.length ? `重复：${dups.join(', ')}` : `共 ${ids.length} 个`);
-for (const id of ['voiceList', 'voiceRefreshBtn', 'voiceSendBtn', 'voiceSendTarget', 'voiceSendDryRun', 'voiceMsg']) {
+// 语音库（qq_send_voice / qq_list_voices）已被 qq_say（GPT-SoVITS 实时合成）取代。
+for (const id of ['ttsEnabled', 'ttsSave', 'ttsTest', 'ttsPlayTest', 'ttsMsg']) {
   const n = (html.match(new RegExp(`id="${id}"`, 'g')) ?? []).length;
-  ok(n === 1, `语音面板元素 ${id}`, `${n} 处`);
+  ok(n === 1, `语音合成面板元素 ${id}`, `${n} 处`);
 }
 
 console.log('## 视图 / 页面契约');
@@ -30,15 +31,15 @@ ok(JSON.stringify(views) === JSON.stringify(pages), 'data-view 与 data-page 一
 
 console.log('## 工具开关');
 const tools = [...html.matchAll(/data-v2-tool="([A-Za-z]+)"/g)].map((m) => m[1]);
-ok(tools.includes('sendVoice'), 'sendVoice 开关存在', `共 ${tools.length} 个开关`);
+ok(tools.includes('ttsVoice'), 'ttsVoice 开关存在', `共 ${tools.length} 个开关`);
 ok(new Set(tools).size === tools.length, '工具开关无重复');
 
-console.log('## 语音面板接线');
-ok(/id="voiceRefreshBtn"/.test(html) && /getElementById\('voiceRefreshBtn'\)\.addEventListener/.test(html), '刷新按钮已绑定事件');
-ok(/getElementById\('voiceSendBtn'\)\.addEventListener/.test(html), '试发按钮已绑定事件');
-ok(/api\('\/api\/voice\/list/.test(html), '面板调用 /api/voice/list（操作者通道，无需 key）');
-ok(/api\('\/api\/voice\/send'/.test(html), '面板调用 /api/voice/send');
-ok(/typeof loadVoiceLibrary === 'function'|async function loadVoiceLibrary/.test(html), 'loadVoiceLibrary 已定义');
+console.log('## 语音合成面板接线');
+ok(/getElementById\('ttsSave'\)\?\.addEventListener/.test(html), '保存按钮已绑定事件');
+ok(/getElementById\('ttsTest'\)\?\.addEventListener/.test(html), '试合成按钮已绑定事件');
+ok(/api\('\/api\/socialV2\/tts'/.test(html), '面板调用 /api/socialV2/tts');
+ok(/api\('\/api\/socialV2\/tts-test'/.test(html), '面板调用 /api/socialV2/tts-test');
+ok(/async function loadTts\b/.test(html), 'loadTts 已定义');
 
 console.log('## JS 语法');
 const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);

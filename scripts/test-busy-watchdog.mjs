@@ -332,7 +332,7 @@ await test('A6：定时器按 checkIntervalMs 注册且 unref；重复启动不�
   assert.equal(mine.unrefCalled, true, '定时器必须 unref，不得把进程钉住');
   assert.equal(h.busyWatchdog.started, true);
   const { key } = await stuckByPendingWake(h);
-  h.intervals[0].fn(); // 手动触发一次定时器回调
+  mine.fn(); // 手动触发看门狗定时器回调
   assert.equal(h.busyWatchdog.busySinceV2.has(key), true, '定时器回调必须真的扫描');
   h.startBusyWatchdogV2();
   assert.equal(h.intervals.filter((it) => it.ms === 7000).length, 1, '重复启动必须去重');

@@ -265,14 +265,14 @@ test('native Team adapter loads through the DSH loader, not external Node resolu
   let installed;
   const ctx = {
     loader: { async import(name) {
-      assert.equal(name, '@deepseek-ai/dsh-experimental-tool-agent-team');
+      assert.equal(name, '@deepseek-ai/dsh-tool-agent-team');
       return { apply(context, config) { installed = { context, config }; } };
     } },
     agents: { list: () => [] },
     on() {},
   };
-  const config = { freshProvider: 'spawn', forkProvider: 'fork', interrupt: true };
-  await mod.apply(ctx, config);
-  assert.equal(installed.config, config);
+  // DSH 0.2.2 起 native tool-agent-team 不再接受配置（freshProvider/forkProvider/interrupt 已移除）
+  await mod.apply(ctx, {});
+  assert.deepEqual(installed.config, {});
   assert.deepEqual(installed.context.agents.list(), []);
 });

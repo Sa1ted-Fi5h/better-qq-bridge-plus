@@ -1,5 +1,6 @@
 // VM harnesses remove ESM imports before evaluating the bridge. Re-export the real
 // core modules once so every harness injects the same production implementations.
+export * from '../src/core/dir-input.mjs';
 export * from '../src/core/json-store.mjs';
 export * from '../src/core/qq-text.mjs';
 export * from '../src/core/reply-timing.mjs';

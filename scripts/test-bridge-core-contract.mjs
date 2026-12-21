@@ -12,7 +12,7 @@ const imports = [...source.matchAll(/^import\s*\{([^}]+)\}\s*from\s*['"](\.\/(?:
 test('production bridge core and console imports resolve through the native ESM loader', async () => {
   assert.deepEqual(imports.map(([, , specifier]) => specifier).sort(), [
     './console/role-routes.mjs',
-    './core/console-input.mjs', './core/dsh-connection-watch.mjs', './core/group-wait-policy.mjs',
+    './core/console-input.mjs', './core/dir-input.mjs', './core/dsh-connection-watch.mjs', './core/group-wait-policy.mjs',
     './core/group-wake-batch.mjs', './core/image-format.mjs', './core/json-store.mjs',
     './core/memory-text.mjs', './core/model-policy.mjs', './core/persona-text.mjs',
     './core/qq-text.mjs', './core/reply-timing.mjs', './core/role-store.mjs',

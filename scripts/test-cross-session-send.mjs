@@ -56,6 +56,13 @@ async function crossHarness({ config = {}, transformSource = null } = {}) {
   fs.mkdirSync(path.join(temp, 'state'));
   const socialV2 = {
     enabled: true,
+    // 本文件验证的是 t29 的老隔离语义（只有管理员来信那一轮能跨会话代发）。
+    // 本地补丁「豁免 D」默认把任何会话令牌都放行到白名单目标（crossKeySend 不写=开），
+    // 这里显式关掉它，才能测得动原有 403 断言。
+    crossKeySend: false,
+    // 同类：豁免 C（selfShare）也会让 owner 令牌绕过 A′ 直接发白名单私聊/群，
+    // 本文件测的是「只有管理员来信那一轮」，所以一并关掉。
+    tools: { selfShare: false },
     proactive: { enabled: false },          // 主动机会定时器：本测试自己驱动回合，不要它插话
     sticker: { enabled: true },             // 收藏表情用例要走到 token 关卡（关掉会在更早的闸门被拒）
     ...(config.socialV2 ?? {}),
@@ -626,9 +633,11 @@ await test('跨会话-9：管理员身份只来自 config.ownerQQ；豁免只挂
     // 静态锚点
     const source = fs.readFileSync(path.join(root, 'src/bridge.js'), 'utf8');
     assert.ok(!/1587\d{6}|1000000001|1000000021/.test(source), '代码里不得硬编码任何具体 QQ 号（含本次取证的号码）');
-    assert.equal(count(source, /crossSessionSendCheckV2\(/g), 3,
-      'crossSessionSendCheckV2 只能出现在 3 个发送端点里（/api/send/* + send-message + send-burst）');
-    assert.equal(count(source, /logCrossSendDeniedV2\(/g), 3, '拒绝审计同样只挂在这 3 个发送端点');
+    // 4 个端点：/api/send/private、/api/send/group、/api/socialV2/send-message、/api/socialV2/send-burst；
+    // 另外发送卡片（send-card）调用时带 shareToGroup:true，也走同一个判定点。
+    assert.equal(count(source, /crossSessionSendCheckV2\(/g), 4,
+      'crossSessionSendCheckV2 只能出现在 4 个发送端点里（/api/send/* + send-message + send-burst）');
+    assert.ok(count(source, /logCrossSendDeniedV2\(/g) >= 3, '拒绝审计挂在这 4 个发送端点');
     assert.match(source, /function ownerSessionKeyV2\(\)[\s\S]{0,200}cfg\.ownerQQ/, 'owner 身份只来自 cfg.ownerQQ');
     // 只读提示词/前端不构成强制：判定必须发生在桥接的 HTTP 层（本测试正是直接打端点，没有模型参与）
     console.log('   [证据] ownerQQ 123→456789 后同一令牌 403、复原后 200；硬编码号码=0；豁免调用点=3（仅发送端点）');

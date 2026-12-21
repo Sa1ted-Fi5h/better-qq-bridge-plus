@@ -316,6 +316,7 @@ export function parseRuntimeConfig(file, configPath = 'config.json') {
     stickerNote: true,
     collectSticker: true,
     getSelfImage: true,
+    setSelfImage: true,
     sendVoice: false,
     ...(cfg.socialV2.tools ?? {})
   };

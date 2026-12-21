@@ -60,7 +60,9 @@ function loadSnowlumaTools(fetchImpl, fixtureConfig = null) {
   // vm 里没有 ESM 的 import.meta，把模块顶部的 __dirname 推导整段替换成固定值。
   const source = fs.readFileSync(new URL('../src/mcp-snowluma-safe.js', import.meta.url), 'utf8')
     .replace(/^import .*;\r?\n/gm, '')
-    .replace("const __dirname = path.dirname(fileURLToPath(import.meta.url));", "const __dirname = '/fixture/src';")
+    // 源码里有多处 path.dirname(fileURLToPath(import.meta.url))（state/roles 路径推导），
+    // vm 上下文里没有 ESM 元信息与 fileURLToPath，整段换成固定目录。
+    .replaceAll('path.dirname(fileURLToPath(import.meta.url))', "'/fixture/src'")
     .replace('await server.connect(new StdioServerTransport());', 'server.connect(new StdioServerTransport());');
   class McpServer {
     constructor() { this.tool = (name, description, schema, callback) => tools.set(name, { schema, callback }); }

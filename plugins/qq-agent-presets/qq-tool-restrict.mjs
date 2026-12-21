@@ -173,6 +173,15 @@ export const RESTRICTED_TOOL_NAMES = Object.freeze([...KNOWN_DANGEROUS_GLOBAL_TO
 // restrictions for existing installs, but don't label absence as a spelling error.
 export const OPTIONAL_RESTRICTED_TOOL_NAMES = Object.freeze([
   'dsh_snapshot', 'dsh_rollback', 'incident_resolved', 'subagent_codex', 'subagent_claude_code',
+  // 0.2.2-rc.5 里这些包/插件没装（或注册名变了）：保留 restrict 以照顾旧安装，
+  // 但对账时不算拼写假名。
+  'spawn_teammate', 'agent_teams_create', 'agent_teams_edit_plan', 'agent_teams_approve',
+  'agent_teams_add_member', 'agent_teams_remove_member', 'agent_teams_resume',
+  'agent_teams_send_message', 'agent_teams_status', 'agent_teams_update_task',
+  'agent_teams_create_task', 'agent_teams_amend_task', 'agent_teams_reassign_task',
+  'agent_teams_claim_task', 'agent_teams_delete',
+  'ssh_exec', 'ssh_download', 'ssh_upload', 'ssh_tunnel', 'ssh_cluster', 'ssh_list',
+  'schedule_create', 'schedule_list', 'schedule_update', 'schedule_delete',
 ])
 
 // 执行期白名单：不在这些范围内的工具一律拒绝。

@@ -31,6 +31,10 @@ function fakeClock() {
   return clock;
 }
 
+async function flushAsync() {
+  for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
+}
+
 async function withBridge(run) {
   const clock = fakeClock();
   class ClockDate extends Date {
@@ -94,17 +98,18 @@ test('桥接取消后的旧合并窗口回调不能清除较新的唤醒', () =>
   assert.equal(h.calls.prompts.length, 0);
 }));
 
-test('桥接远期睡眠沿用原100009ms分段策略与注入时钟，不提前唤醒', () => withBridge((h, clock) => {
+test('桥接远期睡眠按注入时钟单段排期，不提前唤醒', () => withBridge(async (h, clock) => {
   const st = h.getSocialV2State('private:123');
   st.wakeConfig.infinite = false;
   st.wakeConfig.sleepUntil = new Date(clock.now() + 250000).toISOString();
   h.setupSleepTimerV2('private:123');
-  assert.equal(st.sleepTimer.ms, 100009);
-  clock.advance(100009);
-  assert.equal(st.sleepTimer.ms, 100009);
-  clock.advance(100009);
-  assert.equal(st.sleepTimer.ms, 49982);
+  assert.equal(st.sleepTimer.ms, 250000);
+  clock.advance(249999);
+  await flushAsync();
   assert.equal(h.calls.prompts.length, 0);
+  clock.advance(1);
+  await flushAsync();
+  assert.equal(h.calls.prompts.length, 1);
 }));
 
 test('桥接旧的外置原生handle也能取消，整体清理保留原业务字段清理', () => withBridge((h, clock) => {

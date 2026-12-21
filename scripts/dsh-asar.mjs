@@ -27,6 +27,10 @@ export function discoverDshAsar() {
 function openAsar(archive, fn) {
   let fd;
   try {
+    if (fs.statSync(archive).isDirectory()) {
+      // 用户打过补丁、已解包的 app.asar 是目录：直接读目录树。
+      return fn({ dir: archive });
+    }
     fd = fs.openSync(archive, 'r');
     const stat = fs.fstatSync(fd);
     const prefix = Buffer.alloc(16);
@@ -60,7 +64,29 @@ function readEntryText({ dataOffset, stat, fd }, entry) {
 /** Visit only JS/TS/YAML package sources; never extract or execute archive code. */
 export function visitDshAsarSources(archive, visit) {
   try {
-    return openAsar(archive, ({ tree, dataOffset, stat, fd }) => {
+    return openAsar(archive, (context) => {
+      if (context.dir) {
+        const base = path.join(context.dir, 'dsh', 'node_modules', '@deepseek-ai');
+        if (!fs.existsSync(base)) throw new Error('DSH package subtree is missing');
+        const names = fs.readdirSync(base, { withFileTypes: true })
+          .filter((d) => d.isDirectory() && d.name.startsWith('dsh-')).map((d) => d.name);
+        const walkDir = (dir, filename, pkg, depth = 0) => {
+          if (depth > 8) return;
+          for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+            if (item.name === 'node_modules' || item.name === '.git') continue;
+            const full = path.join(dir, item.name);
+            const relative = `${filename}/${item.name}`;
+            if (item.isDirectory()) { walkDir(full, relative, pkg, depth + 1); continue; }
+            if (!/\.(?:js|mjs|cjs|ts|ya?ml)$/.test(item.name)) continue;
+            const st = fs.statSync(full);
+            if (st.size > 8 * 1024 * 1024) continue;
+            visit({ filename: relative, text: fs.readFileSync(full, 'utf8'), pkg });
+          }
+        };
+        for (const name of names) walkDir(path.join(base, name), `dsh/node_modules/@deepseek-ai/${name}`, name);
+        return names;
+      }
+      const { tree, dataOffset, stat, fd } = context;
       const packages = tree.files?.dsh?.files?.node_modules?.files?.['@deepseek-ai']?.files;
       if (!packages) throw new Error('DSH package subtree is missing');
       function walk(entry, filename, pkg, depth = 0) {
@@ -97,6 +123,13 @@ export function readDshAsarEntry(archive, entryPath) {
   const parts = String(entryPath).split('/').filter(Boolean);
   try {
     return openAsar(archive, (context) => {
+      if (context.dir) {
+        const full = path.join(context.dir, ...parts);
+        try {
+          if (fs.statSync(full).isFile()) return fs.readFileSync(full, 'utf8');
+        } catch { /* absent */ }
+        return null;
+      }
       let entry = context.tree;
       for (const part of parts) {
         entry = entry?.files?.[part];

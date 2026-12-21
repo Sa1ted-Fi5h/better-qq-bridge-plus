@@ -152,9 +152,10 @@ test('MCP validates/forwards read watermarks and wait purposes against an isolat
     // Descendant modules resolve the project's dependencies; no credentials,
     // live config or user runtime state are copied into this test fixture.
     fixture = await fs.mkdtemp(path.join(ROOT, '.tmp-model-view-test-'));
-    await fs.mkdir(path.join(fixture, 'src'));
-    await Promise.all(['mcp-snowluma-safe.js', 'qq-model-view.js', 'sensitive.js', 'long-wait-http.js'].map((name) =>
-      fs.copyFile(path.join(ROOT, 'src', name), path.join(fixture, 'src', name))));
+    // 整个 src/ 都拷过去：MCP 还依赖 video-understand.mjs / local-text-decode.mjs /
+    // core/dir-input.mjs / lab-tools.js 等，只拷四个文件会 ERR_MODULE_NOT_FOUND。
+    // 只含代码，不拷 credentials、线上配置或运行状态。
+    await fs.cp(path.join(ROOT, 'src'), path.join(fixture, 'src'), { recursive: true });
     await fs.writeFile(path.join(fixture, 'config.json'), JSON.stringify({ consolePort: api.address().port }));
     const transport = new StdioClientTransport({
       command: process.execPath,

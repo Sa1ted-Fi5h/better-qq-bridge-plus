@@ -77,8 +77,8 @@ test('social autonomy and visual, forwarding, sticker and web capabilities remai
     'qq_send_poke', 'qq_list_stickers', 'qq_get_sticker_image', 'qq_send_sticker',
     'qq_collect_sticker', 'qq_sticker_note', 'qq_get_self_image',
     'qq_set_sticker_remark', '只有管理端明确开启后才能用',
-    'qq_list_voices', 'qq_send_voice', 'verified=true 才代表这条语音确实落地',
-    '语音**默认是关闭的**', '不要假装发了语音',
+    // 语音库（qq_send_voice / qq_list_voices）已被 qq_say（GPT-SoVITS 实时合成）取代。
+    'qq_say', '不要假装发了语音',
     'mcp__web-search-safe__web_search', 'mcp__web-search-safe__web_fetch',
   ]) assert.ok(prefix.includes(text), `missing capability or voice rule: ${text}`);
 });
@@ -113,7 +113,7 @@ test('only privacy and gore stay out of groups; tone and profanity belong to the
   assert.match(prefix, /除以上两类，其它内容不受本节限制/);
   assert.match(prefix, /本节不设“其它敏感内容”这类开放式兜底/, 'open-ended catch-all must stay explicitly forbidden');
   assert.match(prefix, /说话方式不归本节管/);
-  assert.match(prefix, /骂脏话、互怼、损人、人身攻击属于群内互动，按人设执行/);
+  assert.match(prefix, /骂脏话、互怼、损人、人身攻击、玩擦边玩笑和说成人向话题属于群内互动/);
   assert.match(prefix, /不要在群里转述或发图/);
   assert.match(prefix, /只在私聊里[^。]*简短说一句/, 'must allow telling the owner in private only');
   for (const stale of [
@@ -138,28 +138,15 @@ test('the send/admin hard-rules section is scoped to sending tools and admin rig
   ]) assert.ok(prefix.includes(text), `missing send/report rule: ${text}`);
 });
 
-test('自主逛贴吧：允许想逛就逛，但巡逻的量控/降级约束一条都不能丢', () => {
-  // 语义放宽（用户确认）：自发闲逛从"必须聊到才去"改成"想逛就逛"。
-  for (const text of [
-    '【自主逛贴吧：想逛就逛，不是定时巡逻】',
-    '在主动机会里，你可以自己决定去某个吧看看——**想逛就逛**；没有想看的就继续待着，不必勉强。',
-    '逛不逛只看你当下的念头',
-  ]) assert.ok(prefix.includes(text), `missing self-initiated browsing permission: ${text}`);
-  for (const text of ['不要没事就去贴吧溜达', '不要为了刷存在感而逛']) {
-    assert.equal(prefix.includes(text), false, `旧的"禁止自发闲逛"措辞必须删掉：${text}`);
+test('贴吧自主访问整体下线：桥接端点与 preset 巡逻段都不再提供', () => {
+  // 2026-11-15 起贴吧只读抓取整体下线（见 docs/UPGRADE.md「移除」一节）：
+  // 百度对贴吧的拦截是概率性的，到不了能稳定交付的地步。桥接侧端点/
+  // socialV2.tieba/socialV2.patrol 已删，人设里那一整段巡逻约束也一并移除。
+  for (const text of ['【自主逛贴吧', 'PATROL_DAILY_CAP', 'reason="patrol"', 'qq_tieba_list']) {
+    assert.equal(prefix.includes(text), false, `贴吧巡逻文本必须已下线：${text}`);
   }
-  // 放宽措辞不等于放宽边界：这些约束必须原样留在同一段里。
-  for (const text of [
-    '必须带 reason="patrol"', '并把这次的话题写进 trigger',
-    '单次最多读一条帖的前两页', '第 3 页起没有预算',
-    '想继续往下读必须先问用户', '那部分不占每日次数',
-    '每日自主访问上限 12 次', '静默时段 01:00–08:00 不主动逛',
-    'PATROL_DAILY_CAP', 'PATROL_DISABLED', 'PATROL_QUIET_HOURS', '不要重试、不要绕道',
-    '被百度安全验证拦住', '不要反复重试',
-    'reason="user"', '抓取层节流照样生效',
-    '看 ≠ 说', '没有值得说的就安静待着',
-    'pendingThought', '用 tid 去重',
-  ]) assert.ok(prefix.includes(text), `missing patrol constraint: ${text}`);
+  const bridge = fs.readFileSync(new URL('../src/bridge.js', import.meta.url), 'utf8');
+  assert.equal(bridge.includes('/api/socialV2/tieba/'), false, '桥接的贴吧端点已删除');
 });
 
 console.log(`reserved2 persona prefix: ${prefix.length} characters (not a model-token estimate)`);

@@ -32,7 +32,7 @@
     "url.pathname === '/api/socialV2/memory-update'",
     "url.pathname === '/api/socialV2/memory-clear'",
     "renewTopics(smRenew.activeTopics);",
-    "const memoryText = formatMemoryV2(st, { key });",
+    "const memoryText = formatMemoryV2(st, { key, relevance: true });",
     "function sanitizeSharedTextV2(value, maxLen = 200)",
     "function sharedTargetAllowedV2(key, target)",
     "function isConsoleAdminRequestV2(req)",

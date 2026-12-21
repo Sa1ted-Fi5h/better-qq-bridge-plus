@@ -201,9 +201,9 @@ if (!hasVoiceTool()) {
 console.log('## preset 人设已描述语音能力（否则 AI 不知道自己会说话）');
 {
   const preset = fs.readFileSync(path.join(ROOT, 'dsh', 'agent-presets', 'qq-chat-v2', 'agent.cordis.yml'), 'utf8');
-  ok(preset.includes('qq_send_voice'), 'qq-chat-v2 人设提到 qq_send_voice');
-  ok(preset.includes('qq_list_voices'), 'qq-chat-v2 人设提到 qq_list_voices');
-  ok(preset.includes('verified=true'), '人设说明 verified=true 的语义');
+  // 语音库（qq_send_voice / qq_list_voices）已被 qq_say（GPT-SoVITS 实时合成）取代。
+  ok(preset.includes('qq_say'), 'qq-chat-v2 人设提到 qq_say');
+  ok(/合成语音、以\*\*语音条\*\*发出/.test(preset), '人设说明 qq_say 发语音条');
   ok(/不要假装发了语音/.test(preset), '人设禁止假装发语音');
   // DSH 0.1.7 起守卫的权威实现只有一份，在 qq-agent-presets bundle 里
   // （dsh/agent-presets/<preset>/qq-tool-restrict.mjs 只是 re-export 壳）。
@@ -215,7 +215,8 @@ console.log('## 控制台契约');
 {
   const html = fs.readFileSync(path.join(ROOT, 'public', 'console.html'), 'utf8');
   const bridgeSrc = fs.readFileSync(path.join(ROOT, 'src', 'bridge.js'), 'utf8');
-  ok(html.includes('data-v2-tool="sendVoice"'), '控制台有 sendVoice 工具开关');
+  // 语音库面板随功能下线；控制台上的语音入口是 qq_say 的语音合成设置。
+  ok(html.includes('data-v2-tool="ttsVoice"'), '控制台有 ttsVoice（qq_say）工具开关');
   // 这条断言的本意是「config API 归一化用的 toolFlags 白名单里含 sendVoice」，
   // 而不是「sendVoice 恰好排在数组最后」。旧写法匹配字面量 `'sendVoice']`，把**顺序**
   // 也一起钉死了：只要往 toolFlags 末尾追加新工具（例如 tiebaList / tiebaRead），
