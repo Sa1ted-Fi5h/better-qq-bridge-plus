@@ -1,6 +1,6 @@
 # QQ Bridge Plus
 
-![version](https://img.shields.io/badge/version-1.1.0-blue)
+![version](https://img.shields.io/badge/version-1.1.1-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/platform-Windows%2011%20x64-lightgrey)
 ![dsh 0.2.1-rc.2](https://img.shields.io/badge/DSH-0.2.1--rc.2-orange) ![dsh 0.2.2-rc5](https://img.shields.io/badge/DSH-0.2.2--rc5-orange)
@@ -65,7 +65,7 @@ QQ Bridge Plus 把一台真实登录的 QQ 账号接到 DeepSeek Harness（下�
 - 按群人格：`socialV2.rolesByKey` 让不同群/私聊用不同角色卡，控制台可视化绑定。
 - Windows 下自动发现 DSH Desktop 端点。DSH Desktop 重启后可能换随机端口，桥接会找本机 DSH 进程的监听端口，通过鉴权并核验 `qq-mode` 命名空间之后才切过去。验证不通过就保留原连接继续重试。设 `dsh.autoDiscoverDesktop` 为 `false` 可以关掉，手动固定地址。
 
-**这一版没有额度提醒，也没有额度保护。** 余额耗尽、额度为零这类专项检测、提醒、请求阻断、自动恢复都不在发布范围里。额度类错误不会被单独识别，普通的 429 按限流处理。别把上游文档或别处的描述套到这上面来。
+**额度用完和余额不足现在分两类识别，各发一句固定提示。** 判断只看错误自带的结构化字段与文本，不做请求阻断或自动恢复；普通的 429 仍按限流处理。做过请求只发固定文案，原文只进日志。
 
 ## 环境与依赖
 

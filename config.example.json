@@ -366,7 +366,13 @@
       "injectSelf": 4,
       "summaryGapMs": 600000,
       "summaryMinMessages": 2,
-      "summaryMaxMessages": 80
+      "summaryMaxMessages": 80,
+      "errorPlaceholderFilter": {
+        "enabled": true,
+        "errorTypes": ["quota_exhausted", "billing_exhausted"]
+      },
+      "anomalyNoticeCount": 1,
+      "anomalyNoticeWindowMs": 1800000
     },
     "screen": {
       "enabled": true,

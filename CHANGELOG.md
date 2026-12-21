@@ -1,5 +1,17 @@
 # 更新日志
 
+## 1.1.1
+
+### 新增
+
+- 模型错误按类型各发一句固定短文到 QQ，共六类：服务拥挤（busy）、额度用完（quota）、余额不足（billing）、鉴权失败（auth）、请求过频（rate）、其他（other）；quota 与 billing 分开识别。分类只看错误自带的结构化字段与文本，429 也先过一遍额度判定再回落限流，401/403/503/529 直接否决。文案仍是常量表，原文只进日志。
+- 记忆层过滤扩到所有桥生成文案：桥自己发出的系统/错误提示（sendToQQ 默认）落库都标 bridge_generated=1，只有智能体主动回复（auditAndSend / v2 回复出口）显式标 0。中期记忆、自身发言层、长期层、滚动摘要、记忆检索/读取都按 bridge_generated 剔除；其他用户的同文本照常保留。
+- 注入【系统提示·近期异常】：告诉会话 Agent 它在什么时间因什么原因报过错、当时发出去的是哪句话、相关占位已从记忆里剔除。只进 Agent 上下文，不发 QQ、不进中期记忆池；按失败签名去重，条数（anomalyNoticeCount，默认 1）与近期窗口（anomalyNoticeWindowMs，默认 30 分钟）可配；errorTypes 决定挑哪些失败类型提示（默认 quota_exhausted、billing_exhausted）。
+
+### 测试
+
+- 新增 scripts/test-error-placeholder-filter.mjs（8 条，覆盖过滤、可配、摘要跳过、提示内容与去重、N=2 合并）；test-agent-error-notice.mjs 与 test-release-no-quota.mjs 的 429、额度断言跟着改。
+
 ## 1.1.0
 
 ### 新增

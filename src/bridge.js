@@ -11321,7 +11321,9 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
           if (!Number.isFinite(id) || id <= 0 || !modeAllowed(key, kind, id, cfg, currentMode)) { fail(403, '目标不在当前模式允许范围内'); return; }
           const query = String(body.query ?? '').trim();
           const limit = Math.max(1, Math.min(50, Number(body.limit) || 10));
-          const rows = query ? memoryStore.search(key, query, limit) : memoryStore.recentImportant(key, { minImportance: Number(body.minImportance ?? 1), limit });
+          const fltQ = memoryPlaceholderFilter();
+          const qTypes = fltQ.enabled ? fltQ.types : [];
+          const rows = query ? memoryStore.search(key, query, limit, { excludeTypes: qTypes }) : memoryStore.recentImportant(key, { minImportance: Number(body.minImportance ?? 1), limit, excludeTypes: qTypes });
           sendJson({ ok: true, query: query || null, items: rows.map((r) => ({ ts: r.ts, sender: r.sender, text: r.text, importance: r.importance, kind: r.kind })) });
           return;
         }
@@ -11346,17 +11348,18 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
           const scope = ['long', 'summary', 'self', 'all'].includes(String(body.scope ?? '')) ? String(body.scope) : 'long';
           const query = String(body.query ?? '').trim();
           const limit = Math.max(1, Math.min(30, Number(body.limit) || 10));
+          const fltR = memoryPlaceholderFilter();
           const items = [];
           if (scope === 'summary' || scope === 'all') {
             const rows = query ? memoryStore.searchSummaries(key, query, limit) : memoryStore.recentSummaries(key, limit);
             for (const r of rows) items.push({ kind: 'summary', ts: r.to_ts, fromTs: r.from_ts, toTs: r.to_ts, msgCount: r.msg_count, text: r.text });
           }
           if (scope === 'long' || scope === 'all') {
-            const rows = query ? memoryStore.search(key, query, limit) : memoryStore.recentImportant(key, { minImportance: Number(body.minImportance ?? 1), limit });
+            const rows = query ? memoryStore.search(key, query, limit, { excludeTypes: fltR.enabled ? fltR.types : [] }) : memoryStore.recentImportant(key, { minImportance: Number(body.minImportance ?? 1), limit, excludeTypes: fltR.enabled ? fltR.types : [] });
             for (const r of rows) items.push({ kind: 'event', ts: r.ts, sender: r.sender, text: r.text, importance: r.importance });
           }
           if (scope === 'self' || scope === 'all') {
-            const rows = memoryStore.recentSelf(key, limit);
+            const rows = memoryStore.recentSelf(key, limit, { excludeTypes: fltR.enabled ? fltR.types : [] });
             for (const r of rows) items.push({ kind: 'self', ts: r.ts, text: r.text });
           }
           items.sort((a, b) => Number(a.ts) - Number(b.ts));
@@ -13477,6 +13480,9 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
 
   function sendToQQ(key, msg, opts = {}) {
     const recordSelf = opts.recordSelf !== false;
+    // 桥自己发出的消息默认不是智能体主动发言：落库标 bridge_generated=1，记忆层不把它当成"我说过的话"。
+    // 智能体主动回复的调用点显式传 memoryMeta: { bridgeGenerated: false }。
+    const memoryMeta = opts.memoryMeta || { bridgeGenerated: true };
     const assertSendAllowed = captureSendGuard(key);
     const safeMsg = redactKnownTokensOnly(msg);
     const [kind, id] = key.split(':');
@@ -13497,7 +13503,7 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
     }
     sendChain = sendChain.then(() => {
       if (!recordSelf) return;
-      try { if (!lastSendFailed.get(key)) rememberSelfMessage(key, safeMsg); } catch { /* ignore */ }
+      try { if (!lastSendFailed.get(key)) rememberSelfMessage(key, safeMsg, memoryMeta); } catch { /* ignore */ }
     });
     return sendChain;
   }
@@ -13933,7 +13939,8 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
           assertSendAllowed();
           await onebotSend(kind, id, msg, useReply, useAt);
           sent.push(msg);
-          try { rememberSelfMessage(key, msg); } catch { /* ignore */ }
+          // sendMessagesV2 是智能体主动发消息的出口（send/burst 工具），不是桥生成的系统文案。
+          try { rememberSelfMessage(key, msg, { bridgeGenerated: false }); } catch { /* ignore */ }
         })
         .catch((error) => {
           log(`QQ 发送失败 (${key}):`, error?.message ?? error);
@@ -13991,7 +13998,7 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
       }
       return false;
     }
-    await sendToQQ(key, text);
+    await sendToQQ(key, text, { memoryMeta: { bridgeGenerated: false } });
     return true;
   }
 
@@ -14235,17 +14242,44 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
     return s.length > max ? s.slice(0, max) + '…' : s;
   }
   const selfMemoryAt = new Map();
+  // 记忆层过滤开关（需求第 5 节：可配置）：enabled 时剔除所有桥生成（非智能体主动发言）的记录；
+  // errorTypes 只用于【系统提示·近期异常】挑哪些失败来提示（默认 quota/billing）。
+  function memoryPlaceholderFilter() {
+    const m = memoryCfg();
+    const f = m?.errorPlaceholderFilter ?? {};
+    const enabled = f.enabled !== false;
+    const types = Array.isArray(f.errorTypes) && f.errorTypes.length
+      ? f.errorTypes.map(String).filter(Boolean)
+      : ['quota_exhausted', 'billing_exhausted'];
+    return { enabled, types };
+  }
+  // 提示去重窗口（需求第 6 节：N 可配置）。默认 N=1，窗口 30 分钟。
+  function memoryAnomalyNoticeCfg() {
+    const m = memoryCfg();
+    const n = Math.max(1, Math.min(20, Number(m.anomalyNoticeCount ?? 1)));
+    const windowMs = Math.max(0, Number(m.anomalyNoticeWindowMs ?? 1_800_000));
+    return { n, windowMs };
+  }
   // 第四层：记录「自己说过的话」，注入时用于保持口吻、避免复读。
-  function rememberSelfMessage(key, text) {
+  // meta 可带失败占位标记；被标记的错误占位不进记忆层（需求第 4/5 节）。
+  function rememberSelfMessage(key, text, meta = null) {
     if (!memoryStore) return 0;
     const t = String(text || '').trim();
     if (!t) return 0;
+    // 失败占位照常写进原始事件（带标记、留作排查），查询层按标记过滤掉。
     const now = Date.now();
     const last = selfMemoryAt.get(key) || { t: '', ts: 0 };
     if (last.t === t && now - last.ts < 60000) return 0;
     selfMemoryAt.set(key, { t, ts: now });
     try {
-      return memoryStore.addEvent({ key, ts: now, kind: 'message', sender: '我', text: t, importance: 1, source: 'self' });
+      return memoryStore.addEvent({
+        key, ts: now, kind: 'message', sender: '我', text: t, importance: 1, source: 'self',
+        bridgeGenerated: meta?.bridgeGenerated === true,
+        turnFailed: meta?.turnFailed === true,
+        errorType: meta?.errorType || null,
+        errorReason: meta?.errorReason || null,
+        messageId: meta?.messageId || null
+      });
     } catch { return 0; }
   }
   // 噪音判定：口水话、自我更正、测试口令、纯确认不进「重要的事」，也不镜像进主记忆库。
@@ -14268,13 +14302,54 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
     if (/^(好+|嗯+|哦+|啊+|行+|可以|收到|ok|是的|对|没错|哈哈+|晚安|早安|睡了|拜拜)+$/i.test(s)) return true;
     return false;
   }
+  // 系统提示·近期异常：只给会话 Agent 看，不发 QQ、不入中期记忆池；按窗口 + 记录签名去重。
+  // 需求第 6 节：N 可配置，N=1 最近一次，N>1 合并最近 N 次；同一失败窗口内只提示一次。
+  function buildAnomalyNoticeLine(key) {
+    if (!memoryStore) return '';
+    const flt = memoryPlaceholderFilter();
+    if (!flt.enabled) return '';
+    const { n, windowMs } = memoryAnomalyNoticeCfg();
+    const nowTs = Date.now();
+    // 「近期」= windowMs 之内；更早的失败不再反复提醒。
+    const hits = memoryStore.failedPlaceholders(key, { types: flt.types, limit: Math.max(n, 20) })
+      .filter((h) => nowTs - (Number(h.ts) || 0) <= windowMs)
+      .slice(0, n);
+    if (!hits.length) return '';
+    // 同一批失败（message_id 集合不变）只提示一次；出现新的失败才会再提示。
+    const sig = hits.map((h) => h.message_id || `${h.ts}:${h.error_type}`).sort().join('|');
+    const kvKey = `anomalyNotice:${key}`;
+    try {
+      const raw = memoryStore.getKv(kvKey);
+      const prev = raw ? JSON.parse(raw) : null;
+      if (prev && prev.sig === sig) return '';
+      memoryStore.setKv(kvKey, JSON.stringify({ sig, ts: nowTs }));
+    } catch { /* 去重失败不挡注入 */ }
+    const fmt = (ts) => {
+      const d = new Date(Number(ts) || 0);
+      return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+    };
+    const lines = hits.slice().reverse().map((h) => {
+      const why = h.error_reason || (h.error_type === 'billing_exhausted' ? '金额不足' : 'API 额度用完');
+      return `- ${fmt(h.ts)} 因 ${why} 导致整轮处理失败（error_type=${h.error_type}，消息 ID=${h.message_id || '无'}）`;
+    }).join('\n');
+    const texts = [...new Set(hits.map((h) => h.text))].join(' / ');
+    return `【系统提示·近期异常】
+你（助手）曾在以下时间因额度/金额耗尽导致整轮处理失败：
+${lines}
+当时向 QQ 发送的是 "${texts}"。
+该错误占位消息已从你的中期记忆中剔除，不要把它当作有效历史内容；如需向用户说明，可简要告知上次处理失败的原因。`;
+  }
   function buildMemoryLayersLine(key) {
     if (!memoryStore) return '';
     const m = memoryCfg();
     const sumLimit = Math.max(0, Math.min(5, Number(m.injectSummaries ?? 2)));
     const evLimit = Math.max(0, Math.min(20, Number(m.injectEvents ?? 6)));
+    const fltMem = memoryPlaceholderFilter();
+    const filterOpt = { excludeTypes: fltMem.enabled ? fltMem.types : [] };
     const bits = [];
     try {
+      const anomaly = buildAnomalyNoticeLine(key);
+      if (anomaly) bits.push(anomaly);
       if (sumLimit > 0) {
         const sums = memoryStore.recentSummaries(key, sumLimit);
         if (sums.length) {
@@ -14287,7 +14362,7 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
       const selfLimit = Math.max(0, Math.min(10, Number(m.injectSelf ?? 4)));
       const selfMode = String(m.selfInject || 'silent');
       if (selfLimit > 0 && selfMode !== 'off') {
-        const selfs = memoryStore.recentSelf(key, selfLimit);
+        const selfs = memoryStore.recentSelf(key, selfLimit, filterOpt);
         const lastSelfTs = selfs.length ? Number(selfs[0].ts) || 0 : 0;
         const silentMin = Math.max(1, Number(m.selfSilentMinutes ?? 120));
         const quietEnough = selfMode === 'always' || (lastSelfTs > 0 && Date.now() - lastSelfTs >= silentMin * 60000);
@@ -14298,7 +14373,7 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
       }
       if (evLimit > 0) {
         // 注入端再筛一遍：历史上被标成重要的口水话（改动前入库的）不再出现在这里。
-        const evs = memoryStore.recentImportant(key, { minImportance: Number(m.importantLevel ?? 2), limit: evLimit })
+        const evs = memoryStore.recentImportant(key, { minImportance: Number(m.importantLevel ?? 2), limit: evLimit, excludeTypes: filterOpt.excludeTypes })
           .filter((e) => !memoryNoiseV2(e.text));
         if (evs.length) {
           const body = evs.slice().reverse().map((e) => {
@@ -14329,7 +14404,7 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
     for (const key of memoryStore.allKeys()) {
       try {
         const cursor = memoryStore.getCursor(key);
-        const rows = memoryStore.window(key, cursor, now, 500);
+        const rows = memoryStore.window(key, cursor, now, 500, { excludeTypes: memoryPlaceholderFilter().enabled ? memoryPlaceholderFilter().types : [] });
         if (!rows.length) continue;
         const groups = splitTopics(rows, { gapMs, minMessages: minMsgs, maxMessages: maxMsgs, topicMarkers, endMarkers, now });
         let lastEnd = 0;
@@ -19917,7 +19992,7 @@ ${lines.join('\n') || '（无）'}`;
                   if (messages.length > 1) {
                     await sendBurstToQQ(key, messages, cfg.social);
                   } else {
-                    await sendToQQ(key, messages[0]);
+                    await sendToQQ(key, messages[0], { memoryMeta: { bridgeGenerated: false } });
                   }
                   // 发言后刷新活跃时间，并调度可能的二次补刀
                   const st = socialState(key);
@@ -19953,7 +20028,7 @@ ${lines.join('\n') || '（无）'}`;
                   }
                   log(`agent 回复 (${key}) ${plain.length} 字`);
                   appendActivity(`${key} agent 回复：${previewText(plain)}`);
-                  await sendToQQ(key, plain);
+                  await sendToQQ(key, plain, { memoryMeta: { bridgeGenerated: false } });
                 }
               } else if (ended.reason.kind === 'error') {
                 const msg = ended.reason.error?.message ?? '未知错误';
@@ -19968,7 +20043,22 @@ ${lines.join('\n') || '（无）'}`;
                 // 其余错误类别行为不变，也不把 handledFinal 用作跳过后续 turn 清理的 continue。
                 if (retrySeen?.handledFinal !== true && defaultErrorNoticeGate.shouldSend(key, notice.kind)) {
                   // 固定文案后面跟一句固定短句，说明卡在哪一步；两者都不含原文。
-                  await sendToQQ(key, notice.detail ? `${notice.text}\n（在哪一步：${notice.detail}）` : notice.text);
+                  const errType = notice.kind === 'quota' ? 'quota_exhausted'
+                    : notice.kind === 'billing' ? 'billing_exhausted' : 'other';
+                  const errText = notice.detail ? `${notice.text}\n（在哪一步：${notice.detail}）` : notice.text;
+                  const noticeId = `notice-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+                  log(`agent 错误占位 (${key}) type=${errType} id=${noticeId} kind=${notice.kind}`);
+                  // 标记为「桥生成 + 整轮失败 + error_type」：中期记忆拼接时按标记剔除，不是按文本匹配。
+                  await sendToQQ(key, errText, {
+                    memoryMeta: {
+                      bridgeGenerated: true,
+                      turnFailed: true,
+                      errorType: errType,
+                      errorReason: notice.kind === 'quota' ? 'API 额度用完'
+                        : notice.kind === 'billing' ? '金额不足' : '其他错误',
+                      messageId: noticeId
+                    }
+                  });
                 }
                 if (isFarewell) {
                   const st = socialState(key);

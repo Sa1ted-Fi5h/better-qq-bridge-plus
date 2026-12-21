@@ -23,7 +23,12 @@ CREATE TABLE IF NOT EXISTS events (
   text TEXT NOT NULL,
   importance INTEGER NOT NULL DEFAULT 1,
   tags TEXT,
-  source TEXT
+  source TEXT,
+  bridge_generated INTEGER NOT NULL DEFAULT 0,
+  turn_failed INTEGER NOT NULL DEFAULT 0,
+  error_type TEXT,
+  error_reason TEXT,
+  message_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_events_key_ts ON events(key, ts);
 CREATE INDEX IF NOT EXISTS idx_events_key_imp ON events(key, importance);
@@ -55,9 +60,20 @@ export function openMemoryStore({ dbPath } = {}) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new DatabaseSync(dbPath);
   db.exec(SCHEMA);
+  // 老库补列：早于错误占位标记的库没有这些字段（只加不删，旧记录原样保留）。
+  const existing = new Set(db.prepare('PRAGMA table_info(events)').all().map((r) => String(r.name)));
+  for (const [col, ddl] of [
+    ['bridge_generated', 'INTEGER NOT NULL DEFAULT 0'],
+    ['turn_failed', 'INTEGER NOT NULL DEFAULT 0'],
+    ['error_type', 'TEXT'],
+    ['error_reason', 'TEXT'],
+    ['message_id', 'TEXT']
+  ]) {
+    if (!existing.has(col)) db.exec(`ALTER TABLE events ADD COLUMN ${col} ${ddl}`);
+  }
 
   const q = {
-    insEvent: db.prepare('INSERT INTO events (key, ts, kind, sender, user_id, text, importance, tags, source) VALUES (?,?,?,?,?,?,?,?,?)'),
+    insEvent: db.prepare('INSERT INTO events (key, ts, kind, sender, user_id, text, importance, tags, source, bridge_generated, turn_failed, error_type, error_reason, message_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)'),
     insSummary: db.prepare('INSERT INTO summaries (key, from_ts, to_ts, text, msg_count, created_at) VALUES (?,?,?,?,?,?)'),
     getKv: db.prepare('SELECT v FROM kv WHERE k = ?'),
     setKv: db.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v'),
@@ -72,15 +88,28 @@ export function openMemoryStore({ dbPath } = {}) {
     keys: db.prepare("SELECT DISTINCT key FROM events WHERE kind = 'message'"),
   };
 
+  const normalizeTypes = (list) => (Array.isArray(list) ? list.map((x) => String(x || '').trim()).filter(Boolean) : []);
+  // 过滤放在 SQL 里做：先过滤再 LIMIT，条数不会被吃空。
+  // excludeTypes 非空只作为"开启过滤"的开关；过滤条件是所有 bridge_generated=1（桥生成，非智能体主动发言）。
+  const stmtCache = new Map();
+  const stmt = (sql) => {
+    let cached = stmtCache.get(sql);
+    if (!cached) { cached = db.prepare(sql); stmtCache.set(sql, cached); }
+    return cached;
+  };
+  const excludeClause = (types) => (types.length
+    ? ' AND NOT (bridge_generated = 1)'
+    : '');
+
   return {
     dbPath,
 
     // 一条入站消息 / 事件落库。kind: message | event | reminder
-    addEvent({ key, ts = Date.now(), kind = 'message', sender = '', userId = null, text = '', importance = 1, tags = null, source = null }) {
+    addEvent({ key, ts = Date.now(), kind = 'message', sender = '', userId = null, text = '', importance = 1, tags = null, source = null, bridgeGenerated = false, turnFailed = false, errorType = null, errorReason = null, messageId = null }) {
       const t = clip(text, 2000);
       if (!t) return 0;
       const imp = Math.min(3, Math.max(0, Number(importance) || 0));
-      const info = q.insEvent.run(String(key), Number(ts) || Date.now(), String(kind), String(sender || ''), userId ? String(userId) : null, t, imp, tags ? String(tags) : null, source ? String(source) : null);
+      const info = q.insEvent.run(String(key), Number(ts) || Date.now(), String(kind), String(sender || ''), userId ? String(userId) : null, t, imp, tags ? String(tags) : null, source ? String(source) : null, bridgeGenerated ? 1 : 0, turnFailed ? 1 : 0, errorType ? String(errorType) : null, errorReason ? String(errorReason) : null, messageId ? String(messageId) : null);
       // 重要的事实时镜像进 meow-memory，世界侧每轮注入就能读到（失败不影响主流程）
       if (imp >= 2) {
         try { mirrorEvent({ key: String(key), sender: String(sender || ''), text: t, ts: Number(ts) || Date.now(), importance: imp, level: 'fact' }); } catch { /* 镜子坏了不能影响记忆库本身 */ }
@@ -88,19 +117,33 @@ export function openMemoryStore({ dbPath } = {}) {
       return Number(info.lastInsertRowid) || 0;
     },
 
-    // 第四层：自己最近说过的话
-    recentSelf(key, limit = 4) {
-      return q.recentSelf.all(String(key), Number(limit) || 4);
+    // 第四层：自己最近说过的话（excludeTypes 里的失败占位不参与拼接）
+    recentSelf(key, limit = 4, { excludeTypes = [] } = {}) {
+      const types = normalizeTypes(excludeTypes);
+      const sql = `SELECT * FROM events WHERE key = ? AND source = 'self'${excludeClause(types)} ORDER BY ts DESC LIMIT ?`;
+      return stmt(sql).all(String(key), Number(limit) || 4);
     },
 
-    // 长期记忆：最近的重要事件
-    recentImportant(key, { minImportance = 2, limit = 8 } = {}) {
-      return q.recentImportant.all(String(key), Number(minImportance) || 0, Number(limit) || 8);
+    // 长期记忆：最近的重要事件（同上，失败占位不进长期记忆拼接）
+    recentImportant(key, { minImportance = 2, limit = 8, excludeTypes = [] } = {}) {
+      const types = normalizeTypes(excludeTypes);
+      const sql = `SELECT * FROM events WHERE key = ? AND importance >= ?${excludeClause(types)} ORDER BY ts DESC LIMIT ?`;
+      return stmt(sql).all(String(key), Number(minImportance) || 0, Number(limit) || 8);
     },
 
-    // 取某段时间窗口内的消息（供滚动摘要）
-    window(key, fromTsExclusive, toTsInclusive, limit = 300) {
-      return q.window.all(String(key), Number(fromTsExclusive) || 0, Number(toTsInclusive) || Date.now(), Number(limit) || 300);
+    // 最近的失败占位记录（bridge_generated + turn_failed + error_type 命中），供注入【系统提示·近期异常】。
+    failedPlaceholders(key, { types = [], limit = 5 } = {}) {
+      const list = normalizeTypes(types);
+      if (!list.length) return [];
+      const sql = `SELECT * FROM events WHERE key = ? AND bridge_generated = 1 AND turn_failed = 1 AND error_type IN (${list.map(() => '?').join(',')}) ORDER BY ts DESC LIMIT ?`;
+      return stmt(sql).all(String(key), ...list, Number(limit) || 5);
+    },
+
+    // 取某段时间窗口内的消息（供滚动摘要）；excludeTypes 里的失败占位不参与摘要切分
+    window(key, fromTsExclusive, toTsInclusive, limit = 300, { excludeTypes = [] } = {}) {
+      const types = normalizeTypes(excludeTypes);
+      const sql = `SELECT * FROM events WHERE key = ? AND ts > ? AND ts <= ?${excludeClause(types)} ORDER BY ts ASC LIMIT ?`;
+      return stmt(sql).all(String(key), Number(fromTsExclusive) || 0, Number(toTsInclusive) || Date.now(), Number(limit) || 300);
     },
 
     addSummary({ key, fromTs, toTs, text, msgCount = 0 }) {
@@ -123,9 +166,12 @@ export function openMemoryStore({ dbPath } = {}) {
       return q.searchSummaries.all(String(key), like, Number(limit) || 5);
     },
 
-    search(key, query, limit = 10) {
+    search(key, query, limit = 10, { excludeTypes = [] } = {}) {
       const like = `%${String(query || '').replace(/[%_]/g, (c) => '\\' + c)}%`;
-      return q.search.all(String(key), like, like, Number(limit) || 10);
+      const types = normalizeTypes(excludeTypes);
+      if (!types.length) return q.search.all(String(key), like, like, Number(limit) || 10);
+      const sql = `SELECT * FROM events WHERE key = ? AND (text LIKE ? OR sender LIKE ?)${excludeClause(types)} ORDER BY ts DESC LIMIT ?`;
+      return stmt(sql).all(String(key), like, like, Number(limit) || 10);
     },
 
     getCursor(key) {
@@ -135,6 +181,15 @@ export function openMemoryStore({ dbPath } = {}) {
 
     setCursor(key, ts) {
       q.setKv.run(`summary:${key}`, String(Number(ts) || 0));
+    },
+
+    getKv(name) {
+      const row = q.getKv.get(String(name));
+      return row ? String(row.v) : null;
+    },
+    setKv(name, value) {
+      q.setKv.run(String(name), String(value ?? ''));
+      return true;
     },
 
     allKeys() {

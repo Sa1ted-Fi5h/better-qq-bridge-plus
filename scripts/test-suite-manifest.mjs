@@ -84,8 +84,8 @@ export const DSH_CONNECTION_TESTS = ['test-dsh-desktop.mjs', 'test-dsh-connectio
 export const GROUP_WAIT_BATCH_TESTS = ['test-group-wait.mjs', 'test-group-wake-batch.mjs'];
 
 // 上游错误分类 + 5 分钟冷却门控（含「QQ 文案不得回显原始 JSON」的负向断言），
-// 以及本发布「不做额度检测」的隔离回归；事故复现相关，full 与 quick 都必须覆盖。
-export const AGENT_ERROR_NOTICE_TESTS = ['test-agent-error-notice.mjs', 'test-retry-observer.mjs', 'test-retry-diagnostic.mjs', 'test-retry-observer-integration.mjs', 'test-notice-p1-integration.mjs', 'test-release-no-quota.mjs'];
+// 额度/余额错误占位剔除与【系统提示·近期异常】注入回归；事故复现相关，full 与 quick 都必须覆盖。
+export const AGENT_ERROR_NOTICE_TESTS = ['test-agent-error-notice.mjs', 'test-retry-observer.mjs', 'test-retry-diagnostic.mjs', 'test-retry-observer-integration.mjs', 'test-notice-p1-integration.mjs', 'test-release-no-quota.mjs', 'test-error-placeholder-filter.mjs'];
 
 // 发布隐私扫描独立回归组：LICENSE 只允许精确公开联系地址、其它 LICENSE 邮箱照报、JSON 凭据字面量与扫描器边界均需覆盖。
 // 独立成组便于维护，同时进入 full 与 quick，不改变既有清单顺序。

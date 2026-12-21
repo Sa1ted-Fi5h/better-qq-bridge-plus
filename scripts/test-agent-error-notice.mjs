@@ -61,11 +61,11 @@ test('busy：中文「集群 / 负载较高」同样归为拥挤', () => {
   assert.equal(notice.text, '⚠️ 模型服务这会儿有点挤，我过一会儿再试。');
 });
 
-test('rate：429 携带明确耗尽码也统一按限流处理', () => {
+test('429 携带明确额度耗尽码：归 quota，不再一律按限流', () => {
   const failure = { status: 429, code: 'insufficient_quota', message: '429 quota exhausted' };
   const notice = classifyAgentError(failure.message, failure);
-  assert.equal(notice.kind, 'rate');
-  assert.equal(notice.text, ERROR_NOTICE_TEXTS.rate);
+  assert.equal(notice.kind, 'quota');
+  assert.equal(notice.text, ERROR_NOTICE_TEXTS.quota);
   assertNoticeSafe(notice);
 });
 
@@ -87,7 +87,7 @@ test('rate：request_id 中的 429 不当作 HTTP 状态', () => {
   assert.equal(classifyAgentError('request_id=429; unexpected failure').kind, 'other');
 });
 
-test('rate：序列化错误中的429与模糊quota字段仍是限流', () => {
+test('rate：序列化错误中的 429 与模糊 quota 字段仍是限流', () => {
   const message = JSON.stringify({ error: { status: 429, message: 'quota_limit reached' } });
   const notice = classifyAgentError(message, { code: 'SERVER', message });
   assert.equal(notice.kind, 'rate');
@@ -108,11 +108,11 @@ test('rate：明确429前缀与带前缀JSON不能回落旧额度文案', () => 
   }
 });
 
-test('rate：带前缀JSON中的明确429状态统一按限流处理', () => {
+test('429 + 明确余额码：归 billing', () => {
   const message = 'APIError: ' + JSON.stringify({ error: { status: 429, code: 'credit_balance_too_low' } });
   const notice = classifyAgentError(message, { code: 'SERVER', message });
-  assert.equal(notice.kind, 'rate');
-  assert.equal(notice.text, ERROR_NOTICE_TEXTS.rate);
+  assert.equal(notice.kind, 'billing');
+  assert.equal(notice.text, ERROR_NOTICE_TEXTS.billing);
 });
 
 test('rate：状态提取不读取request/body里的伪造429', () => {
@@ -120,9 +120,12 @@ test('rate：状态提取不读取request/body里的伪造429', () => {
   assert.equal(classifyAgentError(message, { message }).kind, 'other');
 });
 
-test('other：额度类文本不再单独识别，统一落兜底文案', () => {
-  assert.equal(classifyAgentError('当前额度已用完').kind, 'other');
-  assert.equal(classifyAgentError('insufficient balance').kind, 'other');
+test('quota/billing：额度与余额类文本分别归类', () => {
+  assert.equal(classifyAgentError('当前额度已用完').kind, 'quota');
+  assert.equal(classifyAgentError('insufficient quota').kind, 'quota');
+  assert.equal(classifyAgentError('insufficient balance').kind, 'billing');
+  assert.equal(classifyAgentError('余额不足，请充值').kind, 'billing');
+  assert.equal(classifyAgentError('', { status: 402, code: 'ACCOUNT_QUOTA', message: 'Insufficient Balance' }).kind, 'billing');
 });
 
 test('auth：401 unauthorized 归为鉴权问题', () => {
@@ -249,7 +252,7 @@ test('detail：非泛型 code= 兜底输出错误码，泛型码不输出', () =
 test('detail：拿不到失败点的错误仍然只有原文案（不瞎编）', () => {
   const notice = classifyAgentError('当前额度已用完');
   assert.equal(notice.detail, '');
-  assert.equal(notice.text, ERROR_NOTICE_TEXTS.other);
+  assert.equal(notice.text, ERROR_NOTICE_TEXTS.quota);
   assert.equal(classifyAgentError('529 overloaded_error').detail, '');
   assert.equal(classifyAgentError('429 Too Many Requests').detail, '');
 });

@@ -37,6 +37,7 @@ import * as computerUse from '../src/computer-use.mjs';
 import * as retryObserver from '../src/retry-observer.js';
 import * as retryDiagnostic from '../src/retry-diagnostic.js';
 import * as errorNotice from '../src/error-notice.js';
+import * as memoryStore from '../src/memory-store.mjs';
 import { unwrap, createTurnCollector } from '../src/dsh-client.js';
 
 export const root = fileURLToPath(new URL('..', import.meta.url));
@@ -136,6 +137,11 @@ export async function busyHarness({ config = {}, transformSource = null, globals
     setPresets(value) { dshPresetIds = value; dshDefaultPreset = 'standard'; },
     resetEpoch() { sessionEpoch++; },
     stallProbeConfigV2, maybeStartStallProbeV2, scanBusyWatchdogKeyV2,
+    // 记忆层（错误占位过滤回归用）：把内部函数露出，便于断言中期记忆与异常提示。
+    // memoryStore 在 return 之后才初始化，用 getter 拿实时值
+    getMemoryStore: () => memoryStore,
+    buildMemoryLayersLine, buildAnomalyNoticeLine, rememberSelfMessage, maybeRollSummaries,
+    memoryPlaceholderFilter, memoryAnomalyNoticeCfg,
   };
   bot.onPrivateMessage(async (event) => {`);
   const context = vm.createContext({
@@ -153,7 +159,7 @@ export async function busyHarness({ config = {}, transformSource = null, globals
     SnowLumaWebSocketClient: FakeBot, text: (s) => s,
     discoverDshLaunchToken: () => '', unwrap, createTurnCollector,
     ...markdown, ...sensitive, ...wait, ...safeFetch, ...forward, ...slang, ...sticker,
-    ...modelPrices, ...tokenLedger, ...voiceLib, ...stateAcl, ...computerUse, ...coreBindings, ...retryObserver, ...retryDiagnostic, ...errorNotice,
+    ...modelPrices, ...tokenLedger, ...voiceLib, ...stateAcl, ...computerUse, ...coreBindings, ...retryObserver, ...retryDiagnostic, ...errorNotice, ...memoryStore,
     defaultErrorNoticeGate: errorNotice.createErrorNoticeGate(),
     hardenDir: () => ({ ok: true, detail: 'stub' }),
     processAudioVolume: async (file) => ({ path: String(file), converted: false, applied: false, mode: 'original', volume: 1, loudness: null }),
@@ -179,6 +185,8 @@ export async function busyHarness({ config = {}, transformSource = null, globals
     sessionsListCalls() { return calls.sessionList; },
     async close() {
       for (const t of timeouts) clearTimeout(t);
+      // Windows 上 SQLite 句柄没关会锁住临时目录；先关记忆库再删。
+      try { bridge.getMemoryStore()?.close?.(); } catch { /* 已关或未开 */ }
       fs.rmSync(temp, { recursive: true, force: true });
     },
   };

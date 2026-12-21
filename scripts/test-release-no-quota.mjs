@@ -1,8 +1,8 @@
 #!/usr/bin/env node
-// 本发布（Githubv1.1.0，基线 fe8bda4）去除「额度检测/额度通知」的隔离回归。
+// 额度/余额耗尽分类的隔离回归（本发布已恢复 quota / billing 两类）。
 //
-// 目的：证明额度通知的专用通道已彻底移除——明确的额度错误只落 error-notice 的 generic
-// 固定文案，不出现任何额度文案、不生成 state/quota-notices.json、也不额外触发模型 prompt。
+// 目的：证明明确额度错误走专用固定文案、不生成 state/quota-notices.json、不额外触发 prompt，
+// 且文案里不含原始错误 / 裸 API key。
 //
 // 手法：与 test-notice-p1-integration.mjs 相同的真实桥接边界（busyHarness = 临时目录 +
 // 假 DSH / 假 QQ，全部离线）；只喂真实 turn/end error 帧，不连真实 QQ/DSH、不读线上配置。
@@ -20,7 +20,6 @@ const KEY = 'private:123';
 const QQ = 123;
 const PROVIDER = 'fixture-p';
 const MODEL = 'fixture-m';
-const GENERIC_TEXT = ERROR_NOTICE_TEXTS.other;
 // 明显虚构的 fixture 假 key：仅用于验证日志脱敏，不对应任何真实供应商凭据。
 const FAKE_API_KEY = 'sk-fixture-FAKE-0000000000000000';
 
@@ -35,7 +34,7 @@ const openTurn = (sid, turn) => [
 const endError = (sid, failure, turn) => frame(sid, 'turn/end', { turn, reason: { kind: 'error', error: failure } });
 const textsFor = (h) => h.calls.sent.filter((row) => row.kind === 'private' && Number(row.id) === QQ).map((row) => row.text);
 
-test('明确额度错误只发 generic 固定文案：无额度文案/状态文件，也不额外触发 prompt', async () => {
+test('明确额度错误走 quota 固定文案：不生成状态文件，也不额外触发 prompt', async () => {
   const h = await busyHarness({
     config: {
       sendDelayMs: 0,
@@ -51,7 +50,7 @@ test('明确额度错误只发 generic 固定文案：无额度文案/状态文�
     const promptsBefore = h.calls.prompts.length;
     const sentBefore = h.calls.sent.length;
 
-    // 明确的额度错误：不是 429（429 一律按限流），也不是鉴权/拥挤类错误。
+    // 明确的额度错误：不是 429，也不是鉴权/拥挤类错误。
     const failure = { code: 'SERVER', message: `insufficient_quota: 当前额度已用完（quota exhausted） api_key=${FAKE_API_KEY}` };
     await feedFrames(h, [...openTurn(sid, 1), endError(sid, failure, 1)], 60);
 
@@ -60,27 +59,26 @@ test('明确额度错误只发 generic 固定文案：无额度文案/状态文�
     await sleep(150);
 
     const texts = textsFor(h);
-    assert.deepEqual(texts, [GENERIC_TEXT], '额度错误必须只走 error-notice 的 generic 固定文案');
+    assert.deepEqual(texts, [ERROR_NOTICE_TEXTS.quota], '额度错误应走 quota 固定文案');
     assert.equal(h.calls.sent.length, sentBefore + 1, '只允许一条固定通知，不得补发/重发');
     for (const text of texts) {
-      assert.ok(!text.includes('额度'), `QQ 文案不得出现额度文案：${text}`);
-      assert.ok(!/quota/i.test(text), `QQ 文案不得出现 quota 字样：${text}`);
+      assert.ok(!/insufficient_quota|quota exhausted/i.test(text), `QQ 文案不得回显原始错误：${text}`);
     }
     assert.equal(fs.existsSync(path.join(h.temp, 'state', 'quota-notices.json')), false,
       '本发布不得再生成 state/quota-notices.json');
     assert.equal(h.calls.prompts.length, promptsBefore,
       `额度错误不得额外触发模型 prompt（before=${promptsBefore}, after=${h.calls.prompts.length}）`);
-    assert.ok(await waitFor(() => h.readLog().includes('[other]'), 2000, 25),
-      `日志应记录 generic(other) 分类，实际：${h.readLog()}`);
+    assert.ok(await waitFor(() => h.readLog().includes('[quota]'), 2000, 25),
+      `日志应记录 quota 分类，实际：${h.readLog()}`);
     const logText = h.readLog();
-    assert.ok(logText.includes('[other]'), `日志应记录 generic(other) 分类，实际：${logText}`);
     assert.ok(!logText.includes(FAKE_API_KEY), `日志不得出现裸 API key（fixture 假值）：${logText}`);
     for (const row of h.calls.sent) {
       assert.ok(!String(row.text ?? '').includes(FAKE_API_KEY), `QQ 文本不得出现裸 API key：${row.text}`);
     }
-    assert.equal(Object.hasOwn(ERROR_NOTICE_TEXTS, 'quota'), false, '固定文案表不得再有 quota 分支');
+    assert.equal(Object.hasOwn(ERROR_NOTICE_TEXTS, 'quota'), true, '固定文案表应有 quota 分支');
+    assert.equal(Object.hasOwn(ERROR_NOTICE_TEXTS, 'billing'), true, '固定文案表应有 billing 分支');
     for (const file of ['src/quota-error.js', 'src/quota-notice.js', 'src/quota-notice-runtime.js']) {
-      assert.equal(fs.existsSync(path.join(root, file)), false, `${file} 必须已从本发布删除`);
+      assert.equal(fs.existsSync(path.join(root, file)), false, `${file} 不应存在（分类在 error-notice.js 内）`);
     }
   } finally {
     await h.close();
@@ -111,7 +109,7 @@ test('未知名模型错误：固定文案后附一句「在哪一步」，且�
     await sleep(150);
     const texts = textsFor(h);
     assert.equal(texts.length, 1, `只允许一条提示，实际 ${JSON.stringify(texts)}`);
-    assert.equal(texts[0], GENERIC_TEXT + '\n（在哪一步：配置里没有这个名字的模型）');
+    assert.equal(texts[0], ERROR_NOTICE_TEXTS.other + '\n（在哪一步：配置里没有这个名字的模型）');
     assert.ok(!/Fixture-4B|fixture-p/.test(texts[0]), `QQ 文案不得回显 provider/模型名：${texts[0]}`);
   } finally {
     await h.close();
