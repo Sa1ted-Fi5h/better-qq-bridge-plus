@@ -3206,7 +3206,7 @@ function normalizeVideoConfigForUi(v) {
         const ext = String(img.mimeType || 'image/jpeg').split('/')[1] || 'jpg';
         parts.push({ type: 'image', mediaType: img.mimeType || 'image/jpeg', data: img.data, name: `qzone-pic-${parts.length}.${ext}` });
       }
-      const accepted = await api.sessions.prompt({ sessionId, mode: 'queue', content: parts });
+      const accepted = await api.sessions.prompt({ sessionId, mode: 'queue', content: sanitizePromptContent(parts) });
       if (!accepted.result.ok) throw new Error(`空间助手请求被拒：${accepted.result.error.code}`);
       const output = await waitLearnerTurn(sessionId, 180000);
       return { raw: output, actions: parseQzoneAgentReply(output) };
@@ -3392,7 +3392,7 @@ function normalizeVideoConfigForUi(v) {
     const promptText = buildExtractionPrompt(messages);
     try {
       await waitMuxReady(20000);
-      const accepted = await api.sessions.prompt({ sessionId, mode: 'queue', content: [{ type: 'text', text: promptText }] });
+      const accepted = await api.sessions.prompt({ sessionId, mode: 'queue', content: sanitizePromptContent([{ type: 'text', text: promptText }]) });
       if (!accepted.result.ok) {
         log(`黑话提取被拒 (${key}): ${accepted.result.error.code}: ${accepted.result.error.message}`);
         return;
@@ -3456,7 +3456,7 @@ function normalizeVideoConfigForUi(v) {
     }
     const promptText = buildResearchPrompt(targets);
     try {
-      const accepted = await api.sessions.prompt({ sessionId, mode: 'queue', content: [{ type: 'text', text: promptText }] });
+      const accepted = await api.sessions.prompt({ sessionId, mode: 'queue', content: sanitizePromptContent([{ type: 'text', text: promptText }]) });
       if (!accepted.result.ok) {
         log(`黑话研究被拒: ${accepted.result.error.code}: ${accepted.result.error.message}`);
         return;
@@ -9637,7 +9637,7 @@ function v2ToolEnabled(flag) {
                     at: m?.at ?? null,
                     sender: m?.sender ?? m?.ownerLabel ?? (m?.isSelf ? '我' : ''),
                     isSelf: !!m?.isSelf,
-                    text: String(m?.text || m?.plain || m?.tail || '').slice(0, 500),
+                    text: truncateText(String(m?.text || m?.plain || m?.tail || ''), 500),
                     messageId: m?.messageId ?? null,
                     seq: m?.seq ?? null
                   });
@@ -12357,7 +12357,7 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
             if (found && found.messageId && String(found.messageId) !== messageId) {
               info = {
                 sender: String(found.sender || ''),
-                text: String(found.text || found.plain || '').slice(0, 200),
+                text: truncateText(String(found.text || found.plain || ''), 200),
                 userId: found.userId ? String(found.userId) : null,
                 messageId: String(found.messageId),
                 seq: found.seq
@@ -12367,7 +12367,7 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
               if (!info && found) {
                 info = {
                   sender: String(found.sender || ''),
-                  text: String(found.text || found.plain || '').slice(0, 200),
+                  text: truncateText(String(found.text || found.plain || ''), 200),
                   userId: found.userId ? String(found.userId) : null,
                   messageId: found.messageId ? String(found.messageId) : null,
                   seq: found.seq
@@ -16153,8 +16153,20 @@ ${lines}
     return out;
   }
 
+  /**
+   * 发给 DSH 前的最后一道检查：content 里每个 text part 的孤立代理项统一换成 U+FFFD。
+   * 放在拼装全部完成之后（黑话上下文、wake 快照、carryover 都已拼进来），
+   * 避免「入口清洗过、后面又拼出半个 emoji」的漏网。
+   */
+  function sanitizePromptContent(content) {
+    if (!Array.isArray(content)) return content;
+    return content.map((part) => (part && part.type === 'text' && typeof part.text === 'string'
+      ? { ...part, text: stripLoneSurrogates(part.text) }
+      : part));
+  }
+
   async function deliverPromptNow(key, promptText, opts = {}) {
-    // 统一清洗孤立代理项（见 stripLoneSurrogates 注释），防止半个 emoji 撑爆请求体。
+    // 入队/离线路径也先用干净文本（真正投递前还会再检查一遍，见 sanitizePromptContent）。
     if (typeof promptText === 'string') promptText = stripLoneSurrogates(promptText);
     if (!isSessionAllowedInCurrentMode(key)) throw new Error(`当前模式不允许会话 ${key}`);
     // Recheck queued wakes at dispatch time: no model call while paused/disabled
@@ -16223,6 +16235,8 @@ ${lines}
         content[0] = { type: 'text', text: withSlangContext(promptText) };
       }
     }
+    // 发给 DSH 前再检查一遍文本（此时黑话上下文、wake 快照、carryover 都已拼好）。
+    content = sanitizePromptContent(content);
     notePromptChars(key, promptText);
     // 媒体解析成功后再标记退场，避免解析异常时残留退场标记。
     if (!isCurrentSession(key, sessionId)) throw new Error('投递前会话已重置或权限已变化');
@@ -17075,7 +17089,7 @@ ${lines}
       const senderUserId = raw.sender?.user_id ?? raw.user_id ?? null;
       const info = {
         sender: String(sender ?? ''),
-        text: String(text ?? '').slice(0, 200),
+        text: truncateText(String(text ?? ''), 200),
         userId: senderUserId != null ? String(senderUserId) : null
       };
       replyInfoCache.set(cacheKey, { info, ts: Date.now() });
@@ -17099,7 +17113,7 @@ ${lines}
       return {
         info: realInfo || {
           sender: String(found.sender || ''),
-          text: String(found.text || found.plain || '').slice(0, 200),
+          text: truncateText(String(found.text || found.plain || ''), 200),
           userId: null,
           messageId: realId,
           seq: found.seq
@@ -17115,7 +17129,7 @@ ${lines}
       return {
         info: realInfo || {
           sender: String(found.sender || ''),
-          text: String(found.text || found.plain || '').slice(0, 200),
+          text: truncateText(String(found.text || found.plain || ''), 200),
           userId: null,
           messageId: realId,
           seq: found.seq
@@ -17263,7 +17277,7 @@ ${lines}
     const target = targetIsSelf ? '你' : (String(targetId || '未知'));
     const actionText = action ? String(action) : '拍了拍';
     const suffixText = suffix ? ` ${String(suffix)}` : '';
-    const text = `[拍一拍] ${actor} ${actionText} ${target}${suffixText}`.slice(0, 200);
+    const text = truncateText(`[拍一拍] ${actor} ${actionText} ${target}${suffixText}`, 200);
     const msg = {
       seq: (st.lastUnreadSeq || 0) + 1,
       messageId: null,
@@ -17303,7 +17317,7 @@ ${lines}
     const recentLimit = Number(cfg.socialV2?.context?.recentLimit) || 100;
     const list = Array.isArray(messages) ? messages : [];
     for (let i = 0; i < list.length; i++) {
-      const text = redactKnownTokensOnly(String(list[i] ?? '')).slice(0, 200);
+      const text = truncateText(redactKnownTokensOnly(String(list[i] ?? '')), 200);
       st.recentMessages.push({
         sender: '我',
         text,
@@ -17622,7 +17636,7 @@ const antiAiLine = '【反AI味】你不是客服：不用有求必应，可以�
     const pad2 = (n) => String(n).padStart(2, '0');
     const nowText = `${nowD.getFullYear()}-${pad2(nowD.getMonth() + 1)}-${pad2(nowD.getDate())} ${pad2(nowD.getHours())}:${pad2(nowD.getMinutes())}`;
     const statusBits = [`现在 ${nowText}`, `未读 ${(st.unread || []).length} 条`];
-    if (lastMsg) statusBits.push(`最近一条来自 ${String(lastMsg.sender || '未知')}：${String(lastMsg.text || lastMsg.plain || '').slice(0, 30)}`);
+    if (lastMsg) statusBits.push(`最近一条来自 ${String(lastMsg.sender || '未知')}：${truncateText(String(lastMsg.text || lastMsg.plain || ''), 30)}`);
     if (lastMsg && looksLikeUnfinished(String(lastMsg.tail || lastMsg.plain || lastMsg.text || ''))) statusBits.push('对方可能没说完');
     if (lastAiMin != null) statusBits.push(`你上次发言 ${lastAiMin} 分钟前`);
     const crossTopicLine = buildCrossTopicHintV2(key);
@@ -18233,7 +18247,7 @@ const antiAiLine = '【反AI味】你不是客服：不用有求必应，可以�
       sig[tid] = cnt;
       const old = prev && prev.sig ? Number(prev.sig[tid]) : NaN;
       if (Number.isFinite(old) && cnt > old) {
-        items.push({ tid, content: String(m?.content || '').replace(/\s+/g, ' ').slice(0, 60), total: cnt, added: cnt - old });
+        items.push({ tid, content: truncateText(String(m?.content || '').replace(/\s+/g, ' '), 60), total: cnt, added: cnt - old });
       }
     }
     if (!socialV2.qzoneSeen || typeof socialV2.qzoneSeen !== 'object') socialV2.qzoneSeen = Object.create(null);
@@ -18536,7 +18550,7 @@ ${lines.join('\n') || '（无）'}`;
       // 登记 silent 名额：这个回合的回复不转发到 QQ
       silentId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       social.silentTurns.set(sessionId, [...(social.silentTurns.get(sessionId) ?? []), { id: silentId, ts: Date.now() }]);
-      const result = await api.sessions.prompt({ sessionId, mode: 'queue', content: [{ type: 'text', text }] });
+      const result = await api.sessions.prompt({ sessionId, mode: 'queue', content: sanitizePromptContent([{ type: 'text', text }]) });
       if (!result?.result?.ok) {
         const left = (social.silentTurns.get(sessionId) ?? []).filter(x => x.id !== silentId);
         if (left.length) social.silentTurns.set(sessionId, left); else social.silentTurns.delete(sessionId);
@@ -19212,6 +19226,8 @@ ${lines.join('\n') || '（无）'}`;
         content[0] = { type: 'text', text: withSlangContext(promptText) };
       }
     }
+    // 发给 DSH 前再检查一遍文本（黑话上下文与 carryover 都已拼好）。
+    content = sanitizePromptContent(content);
     notePromptChars(key, promptText);
     if (!isCurrentSession(key, sessionId)) throw new Error('投递前会话已重置或权限已变化');
     const accepted = await api.sessions.prompt({

@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { mirrorEvent } from './meow-mirror.mjs';
+import { truncateText, truncateTextTail } from './md-to-plain.js';
 
 const SCHEMA = `
 PRAGMA journal_mode = WAL;
@@ -52,7 +53,7 @@ function fmtClock(ts) {
 
 function clip(text, max) {
   const s = String(text ?? '').replace(/\s+/g, ' ').trim();
-  return s.length > max ? s.slice(0, max) + '…' : s;
+  return s.length > max ? truncateText(s, max) + '…' : s;
 }
 
 export function openMemoryStore({ dbPath } = {}) {
@@ -290,7 +291,7 @@ export function buildRollingSummary(rows, { maxLines = 40, lineChars = 90, maxCh
     return `[${fmtClock(r.ts)}] ${who}：${clip(r.text, lineChars)}`;
   });
   let out = lines.join('\n');
-  if (out.length > maxChars) out = out.slice(out.length - maxChars);
+  if (out.length > maxChars) out = truncateTextTail(out, maxChars);
   return out;
 }
 
@@ -347,6 +348,6 @@ export function splitTopics(rows, {
 export function buildTopicSummary(rows, { labelChars = 30, ...opts } = {}) {
   const body = buildRollingSummary(rows, opts);
   if (!body) return '';
-  const first = String((rows && rows[0] && rows[0].text) || '').replace(/s+/g, ' ').trim().slice(0, labelChars);
+  const first = truncateText(String((rows && rows[0] && rows[0].text) || '').replace(/\s+/g, ' ').trim(), labelChars);
   return '【话题】' + (first || '（无标题）') + '\n' + body;
 }

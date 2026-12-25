@@ -11,6 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { truncateText } from './md-to-plain.js';
 
 export const SLANG_STATUS = Object.freeze({
   CANDIDATE: 'candidate',
@@ -54,7 +55,7 @@ export function normalizeSlangEntry(raw) {
     : SLANG_STATUS.CANDIDATE;
   const clip = (value, max) => {
     const s = String(value ?? '').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim();
-    return s.length > max ? s.slice(0, max) : s;
+    return s.length > max ? truncateText(s, max) : s;
   };
   return {
     id: String(entry.id || createId()),
@@ -365,9 +366,9 @@ export function buildResearchPrompt(candidates) {
   const list = (candidates || [])
     .map((e, i) => {
       const evidence = Array.isArray(e.evidence) && e.evidence.length
-        ? e.evidence.slice(-2).map((x) => `（群友语境：${escapeLearnerText(String(x.text || '').slice(0, 80))}）`).join('')
+        ? e.evidence.slice(-2).map((x) => `（群友语境：${escapeLearnerText(truncateText(String(x.text || ''), 80))}）`).join('')
         : '';
-      return `${i + 1}. ${escapeLearnerText(String(e.content || '').slice(0, 50))}${evidence}`;
+      return `${i + 1}. ${escapeLearnerText(truncateText(String(e.content || ''), 50))}${evidence}`;
     })
     .join('\n');
   return `你是群聊黑话研究员。请针对以下候选网络用语/黑话做**深度联网考究**：先结合给出的群友语境判断可能含义，再使用 web_search 搜索确认，并对最相关的 1~2 个结果用 web_fetch 抓取正文阅读（只读搜索/抓取，不要执行任何本地操作）。不要只依赖搜索摘要。

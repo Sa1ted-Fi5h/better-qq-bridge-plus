@@ -20,6 +20,7 @@ import { z } from 'zod';
 // 在 MCP 里拦会连「安全拒绝理由」都拿不到，反而让模型无法把话说清楚。
 import { SENSITIVE_RE } from './sensitive.js';
 import { serializeModelData } from './qq-model-view.js';
+import { truncateText } from './md-to-plain.js';
 import { longWaitFetch, longWaitBudget } from './long-wait-http.js';
 import { decodeBuffer } from './local-text-decode.mjs';
 import { cleanPathInput, isAbsolutePath } from './core/dir-input.mjs';
@@ -1638,7 +1639,7 @@ if (cfg.socialV2?.memory?.enabled !== false && cfg.socialV2?.tools?.memoryRecall
         if (!items.length) return { content: [{ type: 'text', text: query ? `长期记忆里没有找到与「${query}」相关的内容。` : '长期记忆里还没有重要事件。' }] };
         const lines = items.map((it) => {
           const when = it?.ts ? new Date(Number(it.ts)).toLocaleString('zh-CN', { hour12: false }) : '';
-          return `- [${when}] ${it?.sender || '?'}${it?.importance >= 3 ? '（管理员）' : ''}：${String(it?.text ?? '').slice(0, 300)}`;
+          return `- [${when}] ${it?.sender || '?'}${it?.importance >= 3 ? '（管理员）' : ''}：${truncateText(String(it?.text ?? ''), 300)}`;
         });
         return { content: [{ type: 'text', text: `长期记忆（${items.length} 条）：\n${lines.join('\n')}` }] };
       } catch (error) {
@@ -1674,7 +1675,7 @@ if (cfg.socialV2?.memory?.enabled !== false && cfg.socialV2?.tools?.memoryRead !
           const when = it?.ts ? new Date(Number(it.ts)).toLocaleString('zh-CN', { hour12: false }) : '';
           const tag = label[it?.kind] || it?.kind || '';
           const who = it?.kind === 'event' ? `${it?.sender || '?'}${it?.importance >= 3 ? '（管理员）' : ''}：` : '';
-          const body = String(it?.text ?? '').replace(/\n+/g, ' ').slice(0, 400);
+          const body = truncateText(String(it?.text ?? '').replace(/\n+/g, ' '), 400);
           return `- [${when}] 【${tag}】${who}${body}`;
         });
         return { content: [{ type: 'text', text: `记忆（${data?.scope || scope}，${items.length} 条）：\n${lines.join('\n')}` }] };
@@ -1700,7 +1701,7 @@ if (cfg.socialV2?.memory?.enabled !== false && cfg.socialV2?.tools?.memoryRememb
         const data = await agentApi('/api/socialV2/memory-remember', {
           method: 'POST',
           headers: { 'x-agent-token': token },
-          body: JSON.stringify({ key, token, text: String(text || '').slice(0, 200), importance: Number(importance) || 2 }),
+          body: JSON.stringify({ key, token, text: truncateText(String(text || ''), 200), importance: Number(importance) || 2 }),
           timeoutMs: 30000
         });
         return { content: [{ type: 'text', text: `已写入长期记忆（id ${data?.id}，重要性 ${data?.importance}）。` }] };
@@ -3134,7 +3135,7 @@ server.tool(
           out.push('热评（' + picked.length + ' 条，共 ' + (Number.isFinite(total) ? total : '?') + ' 条）：');
           for (const c of picked) {
             const who = String(c?.user?.nickname || '某人');
-            const txt = String(c?.content || '').replace(/\s+/g, ' ').slice(0, 200);
+            const txt = truncateText(String(c?.content || '').replace(/\s+/g, ' '), 200);
             const like = Number(c?.likedCount) || 0;
             out.push('- ' + who + '：' + txt + (like ? '（赞 ' + like + '）' : ''));
           }
