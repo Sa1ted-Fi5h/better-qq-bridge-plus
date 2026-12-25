@@ -28,6 +28,7 @@ import { formatRetryDiagnostic } from './retry-diagnostic.js';
 import { looksLikeUnfinished } from './v2-wait.js';
 import { compactModelMessage } from './qq-model-view.js';
 import { safeFetchBuffer, looksLikeImageBuffer } from './safe-fetch.js';
+import { normalizeImageForModel } from './media-normalize.js';
 import { AUDIO_EXTS, cleanupTemp, describeAudio, formatBytes, formatDuration, inspectAudio, listAudioFiles, parseTargetKey, processAudioVolume, resolveAudioProcessing, resolveAudioSource, safeJoinLibrary } from './send-voice-lib.js';
 import { understandVideo, transcribeAudio, extractVideoAudio, VIDEO_DEFAULTS } from './video-understand.mjs';
 import { generateImage, IMAGE_DEFAULTS, SIZE_TIER_RE } from './image-gen.mjs';
@@ -2485,7 +2486,7 @@ function normalizeVideoConfigForUi(v) {
     // 在桥接内完成带 DNS 固定、逐跳校验和大小限制的下载；不能把 URL 交给网关重新抓取。
     let image;
     try {
-      image = await safeFetchBuffer(url);
+      image = await safeFetchBuffer(url, MAX_MEDIA_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
     } catch (error) {
       throw new Error(`表情 ${entry.id} 的图片地址不合法，已拒绝发送：${error?.message ?? error}`);
     }
@@ -9099,13 +9100,18 @@ function v2ToolEnabled(flag) {
           if (req.headers['x-agent-token'] && !v2ToolEnabled('getStickerImage')) { sendJson({ ok: false, error: '工具未启用：qq_get_sticker_image' }, 403); return; }
           try {
             const entry = await getStickerImageData(stickerId);
-            const fetched = await safeFetchBuffer(entry.url, MAX_MEDIA_BYTES);
+            const fetched = await safeFetchBuffer(entry.url, MAX_MEDIA_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
             const dims = getImageDimensions(fetched.buffer);
             if (dims && dims.width * dims.height > MAX_MEDIA_PIXELS) {
               sendJson({ ok: false, error: `表情图片像素超限（${dims.width}x${dims.height}），已拒绝` }, 400);
               return;
             }
             const mimeType = mimeFromBuffer(fetched.buffer) || mimeFromUrl(entry.url);
+            const prep = await toModelMedia(fetched.buffer, mimeType, `收藏表情 ${entry.id}`);
+            if (!prep.ok) {
+              sendJson({ ok: false, error: `表情图片无法提供给模型：${prep.error}` }, 413);
+              return;
+            }
             sendJson({
               ok: true,
               key,
@@ -9117,7 +9123,8 @@ function v2ToolEnabled(flag) {
                 url: entry.url,
                 md5: entry.md5
               },
-              image: { mimeType, data: fetched.buffer.toString('base64') }
+              image: { mimeType: prep.mimeType, data: prep.buffer.toString('base64') },
+              ...(prep.note ? { note: prep.note } : {})
             });
           } catch (error) {
             sendJson({ ok: false, error: `获取表情图片失败：${error?.message ?? error}` }, 500);
@@ -9884,7 +9891,7 @@ function v2ToolEnabled(flag) {
               const mediaList = hit.media;
               let fetched = [];
               try {
-                fetched = await fetchMediaData(mediaList);
+                fetched = await fetchMediaData(mediaList, { raw: true });
               } catch (error) {
                 sendJson({ ok: false, error: `取聊天图片失败：${error?.message ?? error}` }, 500);
                 return;
@@ -10951,7 +10958,7 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
                 const hit = findMessageMediaAnywhere(msgRefForDraw, key);
                 if (!hit) { sendJson({ ok: false, error: `图生图找不到这条消息里的图（messageId=${msgRefForDraw}）；先用 qq_get_recent_messages / qq_get_unread_messages 拿到那条带图消息的 id（只缓存最近一小段，太早的已过期）` }, 400); return; }
                 let fetched = [];
-                try { fetched = await fetchMediaData(hit.media); }
+                try { fetched = await fetchMediaData(hit.media, { raw: true }); }
                 catch (error) { sendJson({ ok: false, error: `取聊天图片失败：${error?.message ?? error}` }, 500); return; }
                 const pic = fetched.find((x) => x && x.kind === 'image' && x.data);
                 if (!pic) { sendJson({ ok: false, error: '这条消息里没找到可用的图片（可能取图失败或超限）' }, 400); return; }
@@ -10959,7 +10966,7 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
                 refMime = String(pic.mimeType || 'image/jpeg');
               } else {
                 try {
-                  const got = await safeFetchBuffer(urlRefForDraw, 4 * 1024 * 1024);
+                  const got = await safeFetchBuffer(urlRefForDraw, 4 * 1024 * 1024, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
                   refBuf = got.buffer;
                   refMime = got.mimeType || 'image/jpeg';
                 } catch (error) { sendJson({ ok: false, error: `参考图地址不合法或下载失败：${error?.message ?? error}` }, 400); return; }
@@ -13625,6 +13632,54 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
   const MAX_MEDIA_PIXELS = 64_000_000; // 单张图片像素上限，防止“图片炸弹”解码拖垮 DSH
   const MAX_MEDIA_STORE_PER_KEY = 500; // 每个会话最多缓存多少条消息的媒体元数据，防止无限增长
 
+  // 媒体抓取的端口白名单：只允许常规 Web 端口（与 web-search 的 web_fetch 对齐）。
+  //
+  // SSRF 判定只看「地址是不是内网」，不看端口 —— 一个**公网可达**的非常规端口
+  // （某内网服务通过端口映射暴露在 8081/9200 之类）在地址判定看来是合法的，
+  // 于是能被拿来探测。端口白名单把「能抓什么」收窄到常规 Web 端口，与地址判定互补。
+  const MEDIA_FETCH_ALLOW_PORTS = [80, 443, 8080, 8443];
+
+  // ── 喂给模型的那一份：体积与动图形态归一化 ────────────────────────────────
+  //
+  // 为什么必须在这里动手（而不是「让 DSH 自己处理」）：
+  // ① DSH 的 MCP 图片入口用正则校验 base64，实测量级 ≥4,473,915 字符（原始字节 ≥3.20 MiB）
+  // 必抛 RangeError: Maximum call stack size exceeded，工具结果被降级成
+  // `[image unavailable: image/gif; Maximum call stack size exceeded; …]` —— 模型只看到一行错误。
+  // 而下面的 MAX_MEDIA_BYTES 是**抓取**上限（4 MiB），故意留着不动：得先把大图抓下来，才有机会压小它。
+  // ② DSH 对 image/gif 一律归一化成单帧，模型永远只看第一帧，且不知道那是动图。
+  // 动图在桥接侧抽帧拼图后，信息量反而更高（实测 4.83MB/200 帧 → 92KB/269ms）。
+  //
+  // 上限默认值见 media-normalize.js 的 MEDIA_DEFAULTS；config.json 的 socialV2.media 可覆盖。
+  // ⚠️ 只用于**喂模型**的出口。收藏表情等要保留原图的地方不走这里，
+  // 否则存下来的表情会变成拼图/降采样版本。
+  const modelMediaLimits = (() => {
+    const m = cfg.socialV2?.media ?? {};
+    return {
+      enabled: m.normalize !== false,
+      maxModelBytes: m.maxModelBytes,
+      maxLongEdge: m.maxLongEdge,
+      gifFrames: m.gifFrames,
+      gifTile: m.gifTile,
+      timeoutMs: m.normalizeTimeoutMs,
+      ffmpegPath: process.env.FFMPEG_PATH || cfg.socialV2?.voice?.ffmpegPath || null
+    };
+  })();
+  /**
+   * 把一张已抓到的图片整理成模型可安全消费的形态。
+   * @returns {Promise<{ok:boolean, buffer?:Buffer, mimeType?:string, note?:string, error?:string}>}
+   * ok=false 表示「压不到可用体积」—— 调用方必须把它变成一句可读的失败原因，
+   * 绝不发注定被 DSH 丢掉的字节（那样模型只会看到看不懂的英文错误）。
+   */
+  async function toModelMedia(buffer, mimeType, label = '图片') {
+    const out = await normalizeImageForModel(buffer, mimeType, { ...modelMediaLimits, label });
+    if (!out.ok) {
+      log(`[media] ${label} 不提供：${out.error}`);
+      return out;
+    }
+    if (out.note) log(`[media] ${label}: ${out.note}`);
+    return out;
+  }
+
   function isSafeLocalMediaPath(filePath) {
     try {
       const real = fs.realpathSync(String(filePath));
@@ -13674,7 +13729,7 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
           }
         }
         if (obj.url) {
-          const fetched = await safeFetchBuffer(String(obj.url), MAX_MEDIA_BYTES);
+          const fetched = await safeFetchBuffer(String(obj.url), MAX_MEDIA_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
           const dims = getImageDimensions(fetched.buffer);
           if (dims && dims.width * dims.height > MAX_MEDIA_PIXELS) {
             log(`get_image URL 图片像素超限，已跳过（${dims.width}x${dims.height}）`);
@@ -13703,7 +13758,7 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
     // 其次直接用消息段里的 URL
     if (media.url) {
       try {
-        const fetched = await safeFetchBuffer(String(media.url), MAX_MEDIA_BYTES);
+        const fetched = await safeFetchBuffer(String(media.url), MAX_MEDIA_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
         const dims = getImageDimensions(fetched.buffer);
         if (dims && dims.width * dims.height > MAX_MEDIA_PIXELS) {
           log(`图片 URL 像素超限，已跳过（${dims.width}x${dims.height}）`);
@@ -13726,7 +13781,7 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
         const desc = face.q_des || (Array.isArray(face.emoji_name_alias) && face.emoji_name_alias[0]) || '';
         if (face.url) {
           try {
-            const fetched = await safeFetchBuffer(String(face.url), MAX_MEDIA_BYTES);
+            const fetched = await safeFetchBuffer(String(face.url), MAX_MEDIA_BYTES, { allowPorts: MEDIA_FETCH_ALLOW_PORTS });
             const dims = getImageDimensions(fetched.buffer);
             if (dims && dims.width * dims.height > MAX_MEDIA_PIXELS) {
               log(`表情图片像素超限，已跳过（${dims.width}x${dims.height}）`);
@@ -13758,36 +13813,51 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
       if (!media || typeof media !== 'object') continue;
       if (media.kind === 'face') {
         const face = await fetchFaceMedia(media);
-        if (face.buffer) {
-          if (totalBytes + face.buffer.length > MAX_MEDIA_BYTES) {
+        const prep = face.buffer ? await toModelMedia(face.buffer, face.mimeType, `表情#${media.faceId ?? index}`) : null;
+        if (prep?.ok) {
+          if (totalBytes + prep.buffer.length > MAX_MEDIA_BYTES) {
             parts.push({ type: 'text', text: `[表情${index}（图片总大小超限，已跳过）]` });
             continue;
           }
-          totalBytes += face.buffer.length;
+          totalBytes += prep.buffer.length;
           if (face.text) parts.push({ type: 'text', text: face.text });
-          parts.push({ type: 'image', mediaType: face.mimeType || 'image/png', data: face.buffer.toString('base64'), name: `face-${media.faceId}.${(face.mimeType || 'png').split('/')[1]}` });
+          if (prep.note) parts.push({ type: 'text', text: `（${prep.note}）` });
+          parts.push({ type: 'image', mediaType: prep.mimeType, data: prep.buffer.toString('base64'), name: `face-${media.faceId}.${(prep.mimeType || 'png').split('/')[1]}` });
+        } else if (prep && !prep.ok) {
+          // 压不到可用体积：明确说明原因，别让模型对着「（获取失败）」瞎猜。
+          parts.push({ type: 'text', text: `[表情${index}（${prep.error}）]` });
         } else {
           parts.push({ type: 'text', text: face.text || `[表情#${media.faceId}]` });
         }
       } else {
         const img = await fetchOneBotImage(media);
-        if (img?.buffer) {
-          if (totalBytes + img.buffer.length > MAX_MEDIA_BYTES) {
-            parts.push({ type: 'text', text: `[图片${index}（图片总大小超限，已跳过）]` });
+        const sticker = media.kind === 'sticker';
+        const summary = sticker && media.summary ? `:${String(media.summary).slice(0, 20)}` : '';
+        const label = sticker ? (summary ? `[表情${summary}]` : `[表情${index}]`) : `[图片${index}]`;
+        const prep = img?.buffer ? await toModelMedia(img.buffer, img.mimeType, `${label}`) : null;
+        if (prep?.ok) {
+          if (totalBytes + prep.buffer.length > MAX_MEDIA_BYTES) {
+            parts.push({ type: 'text', text: `${label}（图片总大小超限，已跳过）` });
             continue;
           }
-          totalBytes += img.buffer.length;
-          parts.push({ type: 'text', text: `[图片${index}]` });
-          parts.push({ type: 'image', mediaType: img.mimeType || 'image/jpeg', data: img.buffer.toString('base64'), name: `qq-image-${index}.${(img.mimeType || 'image/jpeg').split('/')[1]}` });
+          totalBytes += prep.buffer.length;
+          parts.push({ type: 'text', text: label });
+          if (prep.note) parts.push({ type: 'text', text: `（${prep.note}）` });
+          parts.push({ type: 'image', mediaType: prep.mimeType, data: prep.buffer.toString('base64'), name: `qq-${sticker ? 'sticker' : 'image'}-${index}.${(prep.mimeType || 'image/jpeg').split('/')[1]}` });
+        } else if (prep && !prep.ok) {
+          parts.push({ type: 'text', text: `${label}（${prep.error}）` });
         } else {
-          parts.push({ type: 'text', text: `[图片${index}（获取失败）]` });
+          parts.push({ type: 'text', text: `${label}（获取失败）` });
         }
       }
     }
     return parts;
   }
 
-  async function fetchMediaData(mediaList) {
+  // opts.raw=true：要原始字节（发说说配图、图生图参考图这类「对外发送/当绘图参考」的用途）。
+  // 默认走 toModelMedia 归一化，因为其余调用点都是给模型看（转发媒体、qq_get_message_images）。
+  async function fetchMediaData(mediaList, opts = {}) {
+    const rawMode = opts.raw === true;
     const out = [];
     let index = 0;
     let totalBytes = 0;
@@ -13800,42 +13870,60 @@ if (req.method === 'POST' && url.pathname === '/api/socialV2/draw') {
       if (!media || typeof media !== 'object') continue;
       if (media.kind === 'face') {
         const face = await fetchFaceMedia(media);
-        if (face.buffer) {
-          if (totalBytes + face.buffer.length > MAX_MEDIA_BYTES) {
+        const prep = face.buffer
+          ? (rawMode ? { ok: true, buffer: face.buffer, mimeType: face.mimeType, note: '' } : await toModelMedia(face.buffer, face.mimeType, `表情#${media.faceId ?? index}`))
+          : null;
+        if (prep?.ok) {
+          if (totalBytes + prep.buffer.length > MAX_MEDIA_BYTES) {
             out.push({ index, kind: 'face', faceId: media.faceId ? String(media.faceId) : undefined, text: '（图片总大小超限，已跳过）' });
             continue;
           }
-          totalBytes += face.buffer.length;
+          totalBytes += prep.buffer.length;
           out.push({
             index,
             kind: 'face',
             faceId: media.faceId ? String(media.faceId) : undefined,
-            mimeType: face.mimeType || 'image/png',
-            data: face.buffer.toString('base64'),
-            text: face.text || ''
+            mimeType: prep.mimeType,
+            data: prep.buffer.toString('base64'),
+            text: [face.text || '', prep.note ? `（${prep.note}）` : ''].filter(Boolean).join(' ')
           });
+        } else if (prep && !prep.ok) {
+          out.push({ index, kind: 'face', faceId: media.faceId ? String(media.faceId) : undefined, text: `（获取失败：${prep.error}）` });
         } else {
           out.push({ index, kind: 'face', faceId: media.faceId ? String(media.faceId) : undefined, text: face.text || `[表情#${media.faceId}]` });
         }
       } else {
         const img = await fetchOneBotImage(media);
-        if (img?.buffer) {
-          if (totalBytes + img.buffer.length > MAX_MEDIA_BYTES) {
-            out.push({ index, kind: 'image', file: media.file ? String(media.file) : undefined, url: media.url ? String(media.url) : undefined, text: '（图片总大小超限，已跳过）' });
+        const kind = media.kind === 'sticker' ? 'sticker' : 'image';
+        const noun = kind === 'sticker' ? '表情' : '图片';
+        const base = {
+          index,
+          kind,
+          ...(media.file ? { file: String(media.file) } : {}),
+          ...(media.url ? { url: String(media.url) } : {}),
+          ...(media.emojiId ? { emojiId: String(media.emojiId) } : {}),
+          ...(media.summary ? { summary: String(media.summary) } : {}),
+          ...(media.subType ? { subType: String(media.subType) } : {})
+        };
+        const prep = img?.buffer
+          ? (rawMode ? { ok: true, buffer: img.buffer, mimeType: img.mimeType, note: '' } : await toModelMedia(img.buffer, img.mimeType, `${noun}${index}`))
+          : null;
+        if (prep?.ok) {
+          if (totalBytes + prep.buffer.length > MAX_MEDIA_BYTES) {
+            out.push({ ...base, text: `（${noun}总大小超限，已跳过）` });
             continue;
           }
-          totalBytes += img.buffer.length;
+          totalBytes += prep.buffer.length;
           out.push({
-            index,
-            kind: 'image',
-            file: media.file ? String(media.file) : undefined,
-            url: media.url ? String(media.url) : undefined,
-            mimeType: img.mimeType || 'image/jpeg',
-            data: img.buffer.toString('base64'),
-            text: ''
+            ...base,
+            mimeType: prep.mimeType,
+            data: prep.buffer.toString('base64'),
+            text: prep.note ? `（${prep.note}）` : ''
           });
+        } else if (prep && !prep.ok) {
+          out.push({ ...base, text: `（${noun}获取失败：${prep.error}）` });
         } else {
-          out.push({ index, kind: 'image', file: media.file ? String(media.file) : undefined, url: media.url ? String(media.url) : undefined, text: '（图片获取失败）' });
+          out.push({ ...base, text: `（${noun}获取失败）` });
         }
       }
     }

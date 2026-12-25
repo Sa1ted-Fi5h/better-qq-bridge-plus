@@ -83,6 +83,10 @@ export const DSH_CONNECTION_TESTS = ['test-dsh-desktop.mjs', 'test-dsh-connectio
 // 本发布同样 full 与 quick 都覆盖（不依赖外部服务），不改变既有 RELEASE_TESTS 等组顺序。
 export const GROUP_WAIT_BATCH_TESTS = ['test-group-wait.mjs', 'test-group-wake-batch.mjs'];
 
+// 媒体归一化（只喂给模型的那一份）：体积/尺寸决策、动图抽帧拼图布局与真实 ffmpeg 拼图。
+// 纯函数断言不依赖外部环境；真实拼图那条在缺 ffmpeg 时自动 skip。
+export const MEDIA_NORMALIZE_TESTS = ['test-media-normalize.mjs'];
+
 // 上游错误分类 + 5 分钟冷却门控（含「QQ 文案不得回显原始 JSON」的负向断言），
 // 额度/余额错误占位剔除与【系统提示·近期异常】注入回归；事故复现相关，full 与 quick 都必须覆盖。
 export const AGENT_ERROR_NOTICE_TESTS = ['test-agent-error-notice.mjs', 'test-retry-observer.mjs', 'test-retry-diagnostic.mjs', 'test-retry-observer-integration.mjs', 'test-notice-p1-integration.mjs', 'test-release-no-quota.mjs', 'test-error-placeholder-filter.mjs'];
@@ -91,8 +95,8 @@ export const AGENT_ERROR_NOTICE_TESTS = ['test-agent-error-notice.mjs', 'test-re
 // 独立成组便于维护，同时进入 full 与 quick，不改变既有清单顺序。
 export const RELEASE_TESTS = ['release-privacy-scan.test.mjs'];
 
-export const FULL_TESTS = [...ORIGINAL_FULL_TESTS, ...TEST_FOUNDATION_TESTS, ...WAKE_TIMER_TESTS, ...WATCHDOG_POLICY_TESTS, ...WATCHDOG_SUPPORT_TESTS, ...WAKE_POLICY_TESTS, ...WAKE_TRIGGER_TESTS, ...SESSION_ROUTER_TESTS, ...REPLY_TIMING_BASELINE_TESTS, ...REPLY_TIMING_POLICY_TESTS, ...PURE_SEAM_TESTS, ...MODEL_ENDPOINT_TESTS, ...POLICY_WAVE_TESTS, ...NODE3_TESTS, ...DSH_021_TESTS, ...DSH_CLI_TESTS, ...AGENT_ERROR_NOTICE_TESTS, ...RELEASE_TESTS, ...DSH_CONNECTION_TESTS, ...GROUP_WAIT_BATCH_TESTS];
-export const QUICK_TESTS = [...CORE_TESTS, ...TEST_FOUNDATION_TESTS, ...WAKE_TIMER_TESTS, ...WATCHDOG_POLICY_TESTS, ...WATCHDOG_SUPPORT_TESTS, ...WAKE_POLICY_TESTS, ...WAKE_TRIGGER_TESTS, ...REPLY_TIMING_BASELINE_TESTS, ...REPLY_TIMING_POLICY_TESTS, ...PURE_SEAM_TESTS, ...POLICY_WAVE_TESTS, ...NODE3_TESTS, ...DSH_021_TESTS, ...DSH_CLI_TESTS, ...AGENT_ERROR_NOTICE_TESTS, ...RELEASE_TESTS, ...DSH_CONNECTION_TESTS, ...GROUP_WAIT_BATCH_TESTS];
+export const FULL_TESTS = [...ORIGINAL_FULL_TESTS, ...TEST_FOUNDATION_TESTS, ...WAKE_TIMER_TESTS, ...WATCHDOG_POLICY_TESTS, ...WATCHDOG_SUPPORT_TESTS, ...WAKE_POLICY_TESTS, ...WAKE_TRIGGER_TESTS, ...SESSION_ROUTER_TESTS, ...REPLY_TIMING_BASELINE_TESTS, ...REPLY_TIMING_POLICY_TESTS, ...PURE_SEAM_TESTS, ...MODEL_ENDPOINT_TESTS, ...POLICY_WAVE_TESTS, ...NODE3_TESTS, ...DSH_021_TESTS, ...DSH_CLI_TESTS, ...AGENT_ERROR_NOTICE_TESTS, ...RELEASE_TESTS, ...DSH_CONNECTION_TESTS, ...GROUP_WAIT_BATCH_TESTS, ...MEDIA_NORMALIZE_TESTS];
+export const QUICK_TESTS = [...CORE_TESTS, ...TEST_FOUNDATION_TESTS, ...WAKE_TIMER_TESTS, ...WATCHDOG_POLICY_TESTS, ...WATCHDOG_SUPPORT_TESTS, ...WAKE_POLICY_TESTS, ...WAKE_TRIGGER_TESTS, ...REPLY_TIMING_BASELINE_TESTS, ...REPLY_TIMING_POLICY_TESTS, ...PURE_SEAM_TESTS, ...POLICY_WAVE_TESTS, ...NODE3_TESTS, ...DSH_021_TESTS, ...DSH_CLI_TESTS, ...AGENT_ERROR_NOTICE_TESTS, ...RELEASE_TESTS, ...DSH_CONNECTION_TESTS, ...GROUP_WAIT_BATCH_TESTS, ...MEDIA_NORMALIZE_TESTS];
 
 function assertUnique(list, label) {
   const seen = new Set();
