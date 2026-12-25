@@ -134,7 +134,7 @@ export async function resolveSafeHost(hostname) {
   return addresses[0].address;
 }
 
-export async function validateFetchUrl(raw) {
+export async function validateFetchUrl(raw, opts = {}) {
   let url;
   try {
     url = new URL(String(raw ?? '').trim());
@@ -143,6 +143,15 @@ export async function validateFetchUrl(raw) {
   }
   if (!['http:', 'https:'].includes(url.protocol)) throw new Error('仅允许 http/https');
   if (url.username || url.password) throw new Error('URL 不能包含凭据');
+  // 可选端口白名单：不传时行为与以前一致（不限端口），公网抓取入口显式传入。
+  // SSRF 判定只看「地址是不是内网」——一个公网可达的非常规端口（内网服务经端口映射暴露在
+  // 8081/9200 之类）在地址判定看来是合法的，端口白名单把「能抓什么」收窄到常规 Web 端口。
+  if (Array.isArray(opts.allowPorts) && opts.allowPorts.length) {
+    const port = url.port ? Number(url.port) : (url.protocol === 'https:' ? 443 : 80);
+    if (!Number.isInteger(port) || !opts.allowPorts.includes(port)) {
+      throw new Error(`端口 ${port} 不在允许列表（${opts.allowPorts.join('/')}）内，已阻止`);
+    }
+  }
   const ip = await resolveSafeHost(url.hostname);
   return { url, ip };
 }
@@ -296,14 +305,14 @@ export async function safeFetch(urlString, maxChars = 50000, opts = {}) {
   validateLimit(maxChars, 'maxChars');
   const MAX_REDIRECTS = 5;
   let extraHeaders = normalizeHeaderOverrides(opts?.headers);
-  let { url, ip } = await validateFetchUrl(urlString);
+  let { url, ip } = await validateFetchUrl(urlString, opts);
   const origin = url.origin;
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
     const result = await requestOnce(url, ip, maxChars, false, extraHeaders);
     if ([301, 302, 303, 307, 308].includes(result.statusCode)) {
       if (!result.redirect) throw new Error(`重定向缺少 Location: ${result.statusCode}`);
       const next = new URL(result.redirect, url).toString();
-      ({ url, ip } = await validateFetchUrl(next));
+      ({ url, ip } = await validateFetchUrl(next, opts));
       if (url.origin !== origin) extraHeaders = null;
       continue;
     }
@@ -345,14 +354,14 @@ export async function safeFetchBuffer(urlString, maxBytes = 4 * 1024 * 1024, opt
   validateLimit(maxBytes, 'maxBytes');
   const MAX_REDIRECTS = 5;
   let extraHeaders = normalizeHeaderOverrides(opts?.headers);
-  let { url, ip } = await validateFetchUrl(urlString);
+  let { url, ip } = await validateFetchUrl(urlString, opts);
   const origin = url.origin;
   for (let i = 0; i <= MAX_REDIRECTS; i++) {
     const result = await requestOnce(url, ip, maxBytes, true, extraHeaders);
     if ([301, 302, 303, 307, 308].includes(result.statusCode)) {
       if (!result.redirect) throw new Error(`重定向缺少 Location: ${result.statusCode}`);
       const next = new URL(result.redirect, url).toString();
-      ({ url, ip } = await validateFetchUrl(next));
+      ({ url, ip } = await validateFetchUrl(next, opts));
       if (url.origin !== origin) extraHeaders = null;
       continue;
     }

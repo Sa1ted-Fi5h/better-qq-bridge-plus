@@ -71,6 +71,24 @@ test('sensitive audit catches UNC paths and quoted JSON credentials', () => {
   }
 });
 
+// 伪装归一化：全角/零宽/base64 包一层的路径与凭据也要被认出来（判定用等价形式，不动出站原文）。
+test('sensitive audit normalizes disguised paths and credentials', () => {
+  for (const value of [
+    // NFKC：全角冒号 + 全角反斜杠
+    'C：＼Users＼fixture-user＼config.json',
+    // 零宽空格插在冒号后面，肉眼与原文一致
+    'C:\\' + '\u200b' + 'Users\\fixture-user\\config.json',
+    // 空白/符号打散关键词，紧凑形式归一后命中
+    't o k e n = f i x t u r e - v a l u e',
+    // base64 裹一层
+    Buffer.from('token=fixture-only-token').toString('base64'),
+  ]) assert.equal(SENSITIVE_RE.test(value), true, value);
+  // 归一化不能引入误伤：正常文本仍然放行
+  for (const value of ['你好，今天吃什么', '这是 base64 编码的说明', 'C和D盘都在']) {
+    assert.equal(SENSITIVE_RE.test(value), false, value);
+  }
+});
+
 test('IPv6 canonicalization cannot turn a private address into public', () => {
   for (const value of [
     '0:0:0:0:0:0:0:1', '0:0:0:0:0:ffff:7f00:1',
@@ -90,6 +108,22 @@ test('URLs and every DNS result are validated before opening a connection', asyn
     'http://mixed.test/', 'http://expanded.test/',
   ]) await assert.rejects(validateFetchUrl(url));
   assert.equal(transport.requests.length, 0);
+});
+
+test('allowPorts narrows fetches to the listed web ports, on every redirect hop', async (t) => {
+  const { requests } = mockTransport(t, []);
+  // 不在白名单的端口在开连接前就被拒（即便地址是公网可达的）
+  await assert.rejects(safeFetch('http://public.test:9200/', 1000, { allowPorts: [80, 443, 8080, 8443] }), /端口 9200/);
+  await assert.rejects(validateFetchUrl('https://public.test:8443/', { allowPorts: [443] }), /端口 8443/);
+  await assert.rejects(safeFetchBuffer('http://public.test:8081/x.png', 12, { allowPorts: [80, 443] }), /端口 8081/);
+  assert.equal(requests.length, 0, '被端口白名单拒绝的调用不该发出任何请求');
+  // 默认端口按协议折算：https 是 443、http 是 80
+  await assert.rejects(validateFetchUrl('https://public.test/', { allowPorts: [80] }), /端口 443/);
+  assert.equal((await validateFetchUrl('http://public.test/', { allowPorts: [80] })).url.port, '');
+  // 重定向后的目标端口同样要过白名单：允许的入口不能跳到未允许的端口
+  const { requests: redir } = mockTransport(t, [{ status: 302, headers: { location: 'http://public.test:9200/next' }, produce() {} }]);
+  await assert.rejects(safeFetch('http://public.test/start', 1000, { allowPorts: [80, 443] }), /端口 9200/);
+  assert.equal(redir.length, 1, '第二跳被拒前只发了第一跳');
 });
 
 test('HTTP transport pins the validated IP and preserves Host and TLS SNI', async (t) => {
