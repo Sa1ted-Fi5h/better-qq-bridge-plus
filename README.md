@@ -1,6 +1,6 @@
 # QQ Bridge Plus
 
-![version](https://img.shields.io/badge/version-1.1.1-blue)
+![version](https://img.shields.io/badge/version-1.1.2-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
 ![platform](https://img.shields.io/badge/platform-Windows%2011%20x64-lightgrey)
 ![dsh 0.2.1-rc.2](https://img.shields.io/badge/DSH-0.2.1--rc.2-orange) ![dsh 0.2.2-rc5](https://img.shields.io/badge/DSH-0.2.2--rc5-orange)
@@ -144,7 +144,7 @@ QQ Bridge Plus 把一台真实登录的 QQ 账号接到 DeepSeek Harness（下�
     npm run test:quick
     ```
 
-    这只是离线回归，代替不了真实收发。正式发布前跑的是 `npm run test:audit`（目前 87 项 full）和 `npm run test:quick`（目前 47 项 quick），都在实机上过过。
+    这只是离线回归，代替不了真实收发。正式发布前跑的是 `npm run test:audit`（目前 89 项 full）和 `npm run test:quick`（目前 49 项 quick），都在实机上过过。
 
 ## 视频教程
 

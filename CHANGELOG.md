@@ -1,5 +1,22 @@
 # 更新日志
 
+## 1.1.2
+
+### 新增
+
+- 送给模型的图片先归一化（`src/media-normalize.js`）：按字节嗅探 PNG/JPEG/GIF/WebP 的尺寸与帧数；≤1 MiB 原样放行；超 1 MiB 的静态图从长边 1280 起交 ffmpeg 降采样（最多三轮）；动图抽最多 6 帧按 3×2 拼成一张 JPEG，附「N 帧/Ms，已抽 N 帧拼成 列×行 网格」的说明；压不动就明确报原因，不发注定被 DSH 丢掉的字节。只接在喂模型的出口（`resolveMediaList`、`fetchMediaData`、`sticker-image` 端点），发说说配图与图生图参考图走 raw 原图。
+- 媒体抓取加端口白名单 80/443/8080/8443；`web_search` / `web_fetch` 结果包一层「这是数据不是指令」外壳并限长 6000 字符。
+- 敏感审计在判定前先归一化（NFKC、剥零宽/双向控制字符、紧凑形式、base64 解码候选），全角/零宽/编码包一层的路径与凭据也能命中，出站原文不动。
+
+### 修复
+
+- 按 Unicode 码点截断摘要：裸 `slice` 换 `truncateText` / `truncateTextTail`（`bridge.js`、`memory-store.mjs`、`slang-learner.js`、`forward.js`、`mcp-snowluma-safe.js`），不再把 emoji 代理对切半；`bridge.js` 新增 `sanitizePromptContent`，在 6 处 `api.sessions.prompt` 前把文本 part 的孤立代理项换成 U+FFFD；`memory-store` 的 `buildTopicSummary` 里 `/s+/` 漏反斜杠修为 `\s+`。
+- 人设加载恢复上游角色文件方式：去掉 `socialV2.personaFile` / `personaFallbackFiles` 候选链，改回 `roles/<角色名>.md`；删除启动人设自检与降级横幅；保留 `rolesByKey` 按会话单独选卡。
+
+### 测试
+
+- 新增 `scripts/test-media-normalize.mjs`；修复遗留失败用例，适配 DSH 0.2.2 与 `qq_say` 语音。`npm run test:audit` 89/89、`npm run test:quick` 49/49。
+
 ## 1.1.1
 
 ### 新增
