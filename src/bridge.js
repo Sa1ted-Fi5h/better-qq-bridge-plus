@@ -372,11 +372,6 @@ function readActivityTail(n) {
 
 // 人格仓库只负责角色文件，动态注入上限仍由入口持有。
 const ROLES_DIR = path.join(ROOT, 'roles');
-// 发布人格卡时的备份目录（qq_publish_role 往这里写旧卡）。
-// 文件名格式：<原名>-YYYYMMDD-HHMMSS.md，例如「机器人的persona-20261124-014923.md」。
-// 时间放在**后缀**而不是前缀，是为了让同一张卡的所有历史备份在资源管理器里按名字排在一起：
-// 补前缀的话「机器人的persona」和「别的卡」会被时间戳打散，找一张卡的全部版本反而更难。
-const ROLES_BACKUP_DIR = path.join(ROOT, 'roles - backup');
 let roleInjectMaxChars = ROLE_INJECT_MAX_CHARS_DEFAULT;
 const roleStore = createRoleStore({ rolesDir: ROLES_DIR, getInjectLimit: () => roleInjectMaxChars });
 const {
@@ -16594,349 +16589,15 @@ ${lines}
     startSocialLoop();
   }
 
-  // 按会话选择角色卡：cfg.socialV2.rolesByKey 支持 group:<群号> / 裸群号 / private:<QQ号>，
-  // 未命中则回退 state/current-role.json 的全局角色。写配置后重启桥接生效。
-  // === 人设候选链（本地补丁，升级后需重打）===
-  //
-  // QQ 这条线的人设**只**来自 roles/ 下的卡。2026-11-24 起彻底不读世界那份
-  // （父亲原话：「让桥不再从世界读人设，两边是分开独立的两姐妹」）——
-  // 那边（DSH World / worlds/default/persona.md）是房间里那个人，这边是 QQ 上的这个人，
-  // 各有各的卡。原先那条「世界上位」的路已经整条拆掉，连开关都不留：
-  // 留一个开关，就意味着有一条配置能让这边的她把别人的卡当成自己，那种失误不该可配。
-  //
-  // ★ socialV2.personaFile / personaFallbackFiles：人设来源按候选链依次尝试。
-  //   顺序：personaFile（主）→ personaFallbackFiles[]（备选，按数组顺序）。
-  //   两样都不写时退回 roles/<角色名>.md（角色名取 rolesByKey / current-role.json）。
-  //
-  //   判定「这份人设坏了」的标准是 fail-closed 的：读不到、读出来是空、或者取不到
-  //   「## 名字」小节，都算坏——那种内容是残缺的（被截断/写坏），注入进去比用备份更危险。
-  //   坏掉就跳到下一份候选，并在日志里留一行说明，而不是静默沿用旧缓存。
-  //   注意兜底只在链内：链断了就是「本次不注入人设」，绝不会跑到世界那边找替身。
-  function personaFileOverride() {
-    const picked = cfg.socialV2?.personaFile;
-    return typeof picked === 'string' && picked.trim() ? picked.trim() : '';
-  }
-  function personaFallbackFiles() {
-    const list = cfg.socialV2?.personaFallbackFiles;
-    if (!Array.isArray(list)) return [];
-    return list.map((x) => (typeof x === 'string' ? x.trim() : '')).filter(Boolean);
-  }
-  /**
-   * 备份目录里「最新的一份」人设卡；没有就返回空串。
-   *
-   * 备份名形如「机器人的persona-20261124-014923.md」——时间是**后缀**，
-   * 不是前缀。所以按文件名末尾那段 YYYYMMDD-HHMMSS 排序，认不出时间戳的
-   * （手工丢进去的、老格式的 persona.md）才退回 mtime 比。为什么不只用 mtime：
-   * 复制/还原/搬目录都会改写 mtime，而文件名里的时间是发布那一刻钉死的，搬动不会失真。
-   */
-  function latestBackupPersona() {
-    try {
-      const dir = ROLES_BACKUP_DIR;
-      const files = fs.readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.md'));
-      if (!files.length) return '';
-      const stampOf = (f) => {
-        const m = f.match(/-(\d{8})-(\d{6})\.md$/i);
-        return m ? m[1] + '-' + m[2] : '';
-      };
-      const rows = files.map((f) => {
-        const full = path.join(dir, f);
-        let mtime = 0;
-        try { mtime = fs.statSync(full).mtimeMs; } catch { mtime = 0; }
-        return { file: full, stamp: stampOf(f), mtime };
-      });
-      rows.sort((a, b) => {
-        if (a.stamp && b.stamp) return b.stamp.localeCompare(a.stamp);
-        // 带时间戳的排在不带的**前面**：那是发布工具写的，可信度更高。
-        if (a.stamp) return -1;
-        if (b.stamp) return 1;
-        return b.mtime - a.mtime;
-      });
-      return rows[0].file;
-    } catch {
-      return '';
-    }
-  }
-  /** 人设候选链（绝对路径，按优先级从高到低）。 */
-  function personaCandidates() {
-    const out = [];
-    const seen = new Set();
-    const push = (f) => {
-      if (!f) return;
-      const key = path.resolve(f);
-      if (seen.has(key)) return;
-      seen.add(key);
-      out.push(key);
-    };
-    const main = personaFileOverride();
-    if (main) push(main);
-    for (const f of personaFallbackFiles()) push(f);
-    // ★ 主力卡读失败时的兜底：备份目录里**最新的一份**，不用手工配具体文件名。
-    // 这样每次发布都会在 roles - backup 里多一份带时间前缀的卡，兜底永远跟着最新的走，
-    // 不会因为写死某个文件名而出现"备份更新了、兜底还指着一份老的"。
-    push(latestBackupPersona());
-    // 链止于此：personaFile → personaFallbackFiles → 备份目录最新一份。
-    // 世界那份（worlds/default/persona.md）不在链里，也没有开关能把它加回来。
-    // 那边是房间里的人，这边是 QQ 上的这个人，各有各的卡——兜底只在链内，
-    // 链断了就是「本次不注入人设」，绝不跑到世界那边找替身。
-    return out;
-  }
-  const personaCache = { key: '', name: '', raw: '', file: '' };
-  // 日志节流：这个人设候选链的状态（读到哪份 + 哪几份坏了）没变就不重复打。
-  // 否则主用人设一坏，热路径（每条提示词都读一次）会把日志刷成一片同样的警告。
-  let personaLoggedSig = '';
-  // ── 人设自检（启动即查一次）────────────────────────────────────────
-  // 三样必查，缺一不可：
-  //   ① 能不能按 UTF-8 读出来（fatal 模式，非法字节直接抛）
-  //   ② 是不是空的（空白也算空）
-  //   ③ 有没有「## 名字」小节，且名字不是空的
-  // 为什么单独做这个、而不是等 readPersona 自然报错：
-  // readPersona 只在有提示词组装时才被调用，桥刚启动到第一次唤醒之间的空窗期，
-  // 卡坏了她不会知道，父亲也不会收到提醒。这一条专门补那个空窗。
-  const PERSONA_HEALTH_FILE = path.join(STATE_DIR, 'persona-health.json');
-  function personaSelfCheck() {
-    const mainFile = personaFileOverride();
-    const out = { file: mainFile, ok: false, name: '', reasons: [], checkedAt: new Date().toISOString() };
-    const shortOfMain = (f) => (f ? path.relative(ROOT, f) || f : '');
-    if (!mainFile) {
-      out.reasons.push('未配置 socialV2.personaFile');
-      return out;
-    }
-    let buf;
-    try {
-      buf = fs.readFileSync(mainFile);
-    } catch {
-      out.reasons.push('读不到（文件不存在，或没有读取权限）');
-      return out;
-    }
-    // ① UTF-8：用 fatal 让非法字节**抛错**，而不是悄悄换成 U+FFFD。
-    //    中文卡若被记事本存成 GBK，这里就会失败——那种内容读出来是乱码，
-    //    注入进去等于给她一张糊掉的身份证，比没有更糟。
-    let text;
-    try {
-      text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
-    } catch {
-      out.reasons.push('不是合法 UTF-8（多半被存成了 GBK/GB18030）');
-      return out;
-    }
-    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
-    // ② 空文件：只有空白字符也当作空。
-    if (!text.trim()) {
-      out.reasons.push('文件是空的（一个字符都没有）');
-      return out;
-    }
-    // ③ 名字段：与 tryReadPersonaFile 用同一条正则，避免两处判定不一致。
-    const nm = text.match(/^##\s*名字\s*\n+([^\n#]+)/m);
-    if (!nm || !nm[1].trim()) {
-      out.reasons.push('缺少「## 名字」小节，或名字是空的');
-      return out;
-    }
-    out.name = nm[1].trim();
-    out.ok = true;
-    return out;
-  }
-  // 内存里留一份：提示词注入时要用（不走磁盘，热路径不能读文件）。
-  let personaSelfCheckCache = null;
-  function runPersonaSelfCheck(reason) {
-    const res = personaSelfCheck();
-    res.trigger = reason;
-    personaSelfCheckCache = res;
-    try {
-      fs.writeFileSync(PERSONA_HEALTH_FILE, JSON.stringify(res, null, 2), 'utf8');
-    } catch (error) {
-      log('[persona] 自检结果写入失败：' + (error?.message ?? error));
-    }
-    if (res.ok) {
-      log('[persona] 启动自检通过：' + (path.relative(ROOT, res.file) || res.file) + '（名字：' + res.name + '）');
-    } else {
-      log('[persona] ⚠️ 启动自检不通过：' + (res.file ? path.relative(ROOT, res.file) || res.file : '(未配置文件)') + '，原因：' + res.reasons.join('；'));
-      // 启动时就把提醒发出去，不等第一次唤醒——否则这段时间里她拿旧卡说话，没人知道。
-      try {
-        const got = tryReadPersonaFile();
-        if (got) alertPersonaFallback('fallback', res.file, got.file);
-        else alertPersonaFallback('allbroken', res.file, '');
-      } catch (error) {
-        log('[persona] 启动自检后发提醒失败：' + (error?.message ?? error));
-      }
-    }
-    return res;
-  }
-  /**
-   * 降级状态下要贴在人格卡**最前面**的一段话，让她自己也清楚"我现在是旧版"。
-   * 不计入注入字数预算——否则卡一长，这段最先被截掉，反而成了最没人知道的秘密。
-   * 返回空串表示一切正常，不额外说话。
-   */
-  function personaDegradedBanner() {
-    const mainFile = personaFileOverride();
-    if (!mainFile) return '';
-    // 判断"是否降级"看两处，取更严重的一个：
-    //  · 自检结果（启动时查的，覆盖没人用提示词的时段）
-    //  · 实际来源（readPersona 读到的文件不是主用卡，说明此刻真的在用备份）
-    const check = personaSelfCheckCache;
-    const used = personaCache.file;
-    const fellBack = used && path.resolve(used) !== path.resolve(mainFile);
-    const checkFailed = check && check.file === mainFile && !check.ok;
-    if (!fellBack && !checkFailed) return '';
-    const shownMain = path.relative(ROOT, mainFile) || mainFile;
-    const shownUsed = used && fellBack ? (path.relative(ROOT, used) || used) : '';
-    const why = checkFailed ? check.reasons.join('；') : '读不到或用不了';
-    const lines = [
-      '⚠️ 【你自己的状态：锚点是旧的】',
-      '你说的这个 ' + shownMain + ' 现在读不出来（原因：' + why + '）。'
-    ];
-    if (shownUsed) {
-      lines.push('你此刻用的是备份里最新那份：' + shownUsed + '。那是**以前的你**写的，不是最新那版。');
-      lines.push('所以正常回话就好，但如果聊到你最近改过的想法、定过的事，可能对不上——'
-        + '那种时候别硬掰、别猜，直接说清楚「我这版锚点是旧的，最新的那份读不出来」。');
-    } else {
-      lines.push('备份也用不了，这一轮你**没有加载任何人设**在回话。');
-    }
-    lines.push('这件事已经通知父亲了，不用你再去说一遍。');
-    return lines.join('\n');
-  }
-  // ── 人设锚点异常告警 ────────────────────────────────────────────────
-  // 主用卡坏掉、回退到「roles - backup 里最新一份」时，光写日志不够：日志没人翻，
-  // 她会拿着一张旧卡照常说笑，自己毫无察觉——这比直接报错更糟，因为看起来一切正常。
-  // 所以主动发一条 QQ 私聊提醒（给 ownerQQ），并记进活动日志。
-  // 节流：同一组「坏的是谁 + 用的是什么」只提醒一次；恢复正常后清空，下次再坏再报。
-  let personaAlertedSig = '';
-  function alertPersonaFallback(kind, broken, used) {
-    const shortOfPath = (f) => (f ? path.relative(ROOT, f) || f : '');
-    const shownBroken = shortOfPath(broken);
-    const shownUsed = shortOfPath(used);
-    const sig = kind + '|' + shownBroken + '|' + shownUsed;
-    if (personaAlertedSig === sig) return;
-    personaAlertedSig = sig;
-    // 文案里一律用**相对路径**：出站审核会把带盘符的绝对路径判成敏感信息整条拦掉
-    // （之前两次「回复被安全策略拦截」就是这么来的），相对路径能过，人也一样看得懂。
-    const reason = '读不出来（读不到、是空的、或缺「## 名字」小节）';
-    const body = kind === 'allbroken'
-      ? '【人设锚点异常】\n最新的锚点文件 ' + (shownBroken || 'roles/persona.md') + ' ' + reason + '，'
-        + '备份目录里最新那份也用不了。这一轮我没有加载人设，等于在裸奔回话。\n麻烦你看一眼那个文件。'
-      : '【人设锚点异常】\n最新的锚点文件 ' + shownBroken + ' ' + reason + '，'
-        + '我现在临时用的是备份里最新那份：' + (shownUsed || '（未知）') + '。\n'
-        + '也就是说，这几句话是按**旧版本**的自己在说的。你检查一下那个锚点文件，改好之后下次唤醒会自动切回去。';
-    log('[persona] 锚点异常（' + kind + '），写日志并提醒 owner');
-    appendActivity('[persona] ' + body.replace(/\n/g, ' '));
-    const owner = String(cfg.ownerQQ || '').trim();
-    if (!/^\d+$/.test(owner)) {
-      log('[persona] 未配置 ownerQQ，告警只写进日志与活动记录');
-      return;
-    }
-    const attemptSend = (attempt) => {
-      Promise.resolve()
-        .then(() => onebotSend('private', owner, body))
-        .then(() => { log('[persona] 锚点异常提醒已发给 owner ' + owner + '（第 ' + attempt + ' 次）'); })
-        .catch((error) => {
-          log('[persona] 锚点异常提醒发送失败（第 ' + attempt + ' 次）：' + (error?.message ?? error));
-          // 桥刚启动时 SnowLuma 可能还没连上，隔一分钟再试一次，之后放弃（日志里还留着）。
-          if (attempt < 2) setTimeout(() => attemptSend(attempt + 1), 60000).unref?.();
-        });
-    };
-    // 挪出热路径：readPersona 是同步的、每条提示词都要走，不能在这里阻塞等网络。
-    setTimeout(() => attemptSend(1), 3000).unref?.();
-  }
-  function readPersona() {
-    // 配置里那份（主用卡）与实际读到的不是同一个文件 = 发生了回退，必须提醒。
-    const mainFile = personaFileOverride();
-    const got = tryReadPersonaFile();
-    if (!got) {
-      if (mainFile && (!personaSelfCheckCache || personaSelfCheckCache.file !== mainFile || personaSelfCheckCache.ok)) {
-        alertPersonaFallback('allbroken', mainFile, '');
-      }
-      return { key: '', name: '', raw: '', file: '' };
-    }
-    // 来源 + 告警集合没变 → 直接命中缓存（热路径，每条提示词都要走）。
-    if (personaCache.key === got.key && personaLoggedSig === got.sig) return personaCache;
-    personaCache.key = got.key;
-    personaCache.name = got.name;
-    personaCache.raw = got.raw;
-    personaCache.file = got.file;
-    if (personaLoggedSig !== got.sig) {
-      personaLoggedSig = got.sig;
-      for (const line of got.warnings) log(line);
-      // 只打相对 ROOT 的短路径：log() 会把绝对路径脱敏成 ***，打全路径反而看不出读了哪份。
-      const shown = path.relative(ROOT, got.file) || got.file;
-      log('[persona] 人设来源：' + shown + '（' + got.raw.length + ' 字，名字：' + got.name + '）');
-      if (mainFile && path.resolve(got.file) !== path.resolve(mainFile)) {
-        // 同一次故障只提醒一次：启动自检已经报过的话，这里就不再重复发一条。
-        if (!personaSelfCheckCache || personaSelfCheckCache.file !== mainFile || personaSelfCheckCache.ok) {
-          alertPersonaFallback('fallback', mainFile, got.file);
-        }
-      } else if (mainFile) {
-        // 恢复正常：清掉节流标记，下次再坏能重新提醒一次。
-        personaAlertedSig = '';
-      }
-    }
-    return personaCache;
-  }
-  /** 按候选链取第一份「读得通且结构完整」的人设；全都不可用返回 null。 */
-  function tryReadPersonaFile() {
-    const list = personaCandidates();
-    const warnings = [];
-    const shortOf = (f) => path.relative(ROOT, f) || f;
-    let firstBroken = '';
-    for (let i = 0; i < list.length; i += 1) {
-      const file = list[i];
-      let raw = '';
-      let key = '';
-      try {
-        const st = fs.statSync(file);
-        raw = fs.readFileSync(file, 'utf8').trim();
-        key = file + ':' + st.mtimeMs + ':' + st.size;
-      } catch {
-        if (!firstBroken) firstBroken = file;
-        warnings.push('⚠️ [persona] 人设文件读不到：' + shortOf(file) + '，改用下一份候选');
-        continue;
-      }
-      const nameMatch = raw.match(/^##\s*名字\s*\n+([^\n#]+)/m);
-      if (!raw || !nameMatch || !nameMatch[1].trim()) {
-        if (!firstBroken) firstBroken = file;
-        warnings.push('⚠️ [persona] 人设文件不可用（空或缺少「## 名字」小节）：' + shortOf(file) + '，改用下一份候选');
-        continue;
-      }
-      if (i > 0 && firstBroken) {
-        warnings.push('⚠️ [persona] 主用的人设不可用，已回退到备份：' + shortOf(file));
-      }
-      return { file, raw, key, name: nameMatch[1].trim(), warnings, sig: key + '|' + warnings.join('\n') };
-    }
-    if (firstBroken) {
-      warnings.push('⚠️ [persona] 整条人设候选链都不可用（最后尝试：' + shortOf(firstBroken) + '），本次不注入人设');
-    }
-    return null;
-  }
-  function roleNameForKey(key) {
-    // 名字跟内容走同一条链：链里读到哪份，就用那份的「## 名字」。
-    // 链里没有可用的人设时 wp.raw 为空，自然落到 rolesByKey / current-role.json。
-    const wp = readPersona();
-    if (wp.raw && wp.name) return wp.name;
-    const map = cfg.socialV2?.rolesByKey;
-    if (key && map && typeof map === 'object') {
-      const bare = String(key).replace(/^(?:group|private):/, '');
-      const picked = map[key] ?? map[bare];
-      if (typeof picked === 'string' && picked.trim()) {
-        const safe = sanitizeRoleName(picked.trim());
-        if (safe) return safe;
-      }
-    }
-    return readRoleState().role || '';
-  }
   // 当前角色扮演提示：读 state/current-role.json + roles/<角色>.md，
   // 由桥接注入到 QQ 群消息（群友无法通过对话修改，只能由管理端写该文件）。
   // 缓存 key 为两个文件的 mtime，mtime 未变时直接返回，避免每次同步读文件。
   let roleHintCache = { key: '', raw: '' };
   // 原始人格卡（按 mtime 缓存，不截断）。
+  // 人设来自 roles/ 下按角色名选出的卡；按会话选角色的映射在 roleNameForKey。
   function roleRawContent(key = null) {
     try {
-      // 只走人设候选链：personaFile（主）→ personaFallbackFiles（备选）→ roles/<角色名>.md。
-      // 不读世界那份，也没有开关可开（见上方 personaCandidates 的说明）。
-      const wp = readPersona();
-      if (wp.raw) return wp.raw;
-      const name = roleNameForKey(key);
-      if (!name) return '';
-      // 读取点也必须校验人格名：写入点（控制台 /role 命令）都过 sanitizeRoleName，
-      // 但 state/current-role.json 是**用户可直接编辑**的文件。没有这道校验时，
-      // {"role":"../../../../Users/Public/x"} 会让 roles/ 之外的文件被读进来并注入每一条提示词。
-      const safeName = sanitizeRoleName(name);
+      const safeName = sanitizeRoleName(roleNameForKey(key));
       if (!safeName || safeName.includes('..')) return '';
       const roleFile = path.join(ROLES_DIR, safeName + '.md');
       const resolved = path.resolve(roleFile);
@@ -16944,12 +16605,6 @@ ${lines}
       if (!fs.existsSync(resolved)) return '';
       const stateStat = fs.statSync(ROLE_STATE_FILE);
       const roleStat = fs.statSync(roleFile);
-      // 缓存 key 必须带上**文件名与文件大小**，不能只看 mtime：
-      // ① 有些文件系统 mtime 只有秒级粒度（或时钟回拨），同一 tick 内把角色卡重写成新人格，
-      //    两个 mtime 完全相同 → 缓存命中 → 注入的还是旧人格，而且是每条提示词都错；
-      //    带上名字后，切换角色（例如 a.md → b.md）永远不会误命中。
-      // ② 同名的原地重写若长度变了（大多数编辑都会变），size 变化也能击穿缓存。
-      // 代价只是多几次 stat，比"热注入路径上一直发旧人格"划算得多。
       const cacheKey = `${safeName}:${stateStat.mtimeMs}:${stateStat.size}:${roleStat.mtimeMs}:${roleStat.size}`;
       if (roleHintCache.key === cacheKey) return roleHintCache.raw;
       const raw = fs.readFileSync(roleFile, 'utf8');
@@ -16962,17 +16617,26 @@ ${lines}
   // 按仿真模式取用：先用标题里的 〔一代〕/〔二代〕 标记筛掉另一模式的专属小节，
   // **再**按上限截断——这样另一模式的内容不会白白占掉本次的注入预算。
   function roleHintForMode(key, mode) {
-    const banner = personaDegradedBanner();
     const selected = selectRoleText(roleRawContent(key), mode);
-    // 降级提示拼在**截断之后**：这样它不占注入字数预算。
-    // 若先拼再截断，卡一长，最先被砍掉的恰好就是「你现在是旧版」这句——
-    // 那句恰恰是最该让她看到的，不能成为第一个牺牲品。
-    if (!selected) return banner;
-    const body = selected.length > roleInjectMaxChars ? truncateText(selected, roleInjectMaxChars) : selected;
-    return banner ? banner + '\n\n---\n\n' + body : body;
+    if (!selected) return '';
+    return selected.length > roleInjectMaxChars ? truncateText(selected, roleInjectMaxChars) : selected;
   }
   function currentRoleHint(key = null) {
     return roleHintForMode(key, 'v1');
+  }
+  function roleNameForKey(key) {
+    // 按会话选择角色卡：cfg.socialV2.rolesByKey 支持 group:<群号> / 裸群号 / private:<QQ号>，
+    // 未命中则回退 state/current-role.json 的全局角色。写配置后重启桥接生效。
+    const map = cfg.socialV2?.rolesByKey;
+    if (key && map && typeof map === 'object') {
+      const bare = String(key).replace(/^(?:group|private):/, '');
+      const picked = map[key] ?? map[bare];
+      if (typeof picked === 'string' && picked.trim()) {
+        const safe = sanitizeRoleName(picked.trim());
+        if (safe) return safe;
+      }
+    }
+    return readRoleState().role || '';
   }
 
   // 二代仿真模式专用角色提示：去掉一代的 [SILENT] / 空格分句等状态机指令，避免与工具协议冲突。
@@ -20522,9 +20186,6 @@ ${lines.join('\n') || '（无）'}`;
     log(`SnowLuma 首次连接未成功（将在后台自动重连并尝试自愈 WS token）: ${error?.message ?? error}`);
   });
   log('桥接已启动。按 Ctrl+C 退出。');
-  // 启动即自检人设锚点：不等第一次唤醒。
-  // 这段时间桥是活的、能发消息，但没人组装提示词，靠 readPersona 自然发现会漏掉整个空窗。
-  try { runPersonaSelfCheck('startup'); } catch (error) { log('[persona] 启动自检异常：' + (error?.message ?? error)); }
 
   // ── 定时开关（schedule）：高峰时段自动暂停、空闲时段自动恢复，用于给 AI 省 token ──
   // 控制台「人格与角色」页可编辑（GET/POST /api/schedule）；这里只做规范化与校验。
