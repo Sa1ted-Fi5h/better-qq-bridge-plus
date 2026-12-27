@@ -112,7 +112,8 @@ export async function discoverSnowLumaConnection({
   baseUrl = null,
   token = null,
   homeDirs = null,
-  timeoutMs = 6000
+  timeoutMs = 6000,
+  lockUin = null
 } = {}) {
   const sl = cfg?.snowluma ?? cfg ?? {};
   const base = String(baseUrl || process.env.SNOWLUMA_HTTP_URL || sl.httpUrl || 'http://127.0.0.1:3000').replace(/\/+$/, '');
@@ -141,10 +142,14 @@ export async function discoverSnowLumaConnection({
   if (!explicit && candidates.length === 0) add('', 'no-token', base);
 
   const tried = [];
+  const locked = String(lockUin ?? '').trim();
   for (const c of candidates) {
     const r = await probe(c.url, c.token, timeoutMs);
-    tried.push({ source: c.source, url: c.url, token: c.token ? c.token.slice(0, 4) + '…' : '(空)', ok: r.ok, status: r.status, wording: r.wording });
-    if (r.ok) {
+    // 锁定了 QQ 号：探活的账号必须就是它，token 有效但账号不同一律不认。
+    const probeUin = r.ok ? String(r.data?.user_id ?? '') : '';
+    const mismatch = r.ok && locked && probeUin !== locked;
+    tried.push({ source: c.source, url: c.url, token: c.token ? c.token.slice(0, 4) + '…' : '(空)', ok: r.ok && !mismatch, status: r.status, wording: r.wording, ...(mismatch ? { mismatch: probeUin } : {}) });
+    if (r.ok && !mismatch) {
       // 找到有效 HTTP token 后，把**同一个账号**的 WS 信息也带回去：
       // 桥接走 WebSocket，用另一个 token、另一个端口 —— 只修 HTTP 的话桥接仍然 1006 重连。
       const uin = /onebot_(\d+)\.json/.exec(c.source)?.[1] ?? String(r.data?.user_id ?? '');
@@ -166,9 +171,15 @@ export async function discoverSnowLumaConnection({
     ok: false,
     tried,
     baseUrl: base,
-    error: last?.status === 401
-      ? `所有候选 token 都被拒绝（401）。当前账号的 token 可能还没写进 SnowLuma 的 config：请确认 SnowLuma 已登录目标 QQ，且 OneBot HTTP 服务已开启。`
-      : `连不上 OneBot HTTP API（${base}）：${last?.wording ?? last?.status ?? '未知错误'}`
+    error: locked
+      ? `锁定的 QQ 号 ${locked} 没有可用的 OneBot 连接（${
+          tried.filter((t) => t.mismatch).length
+            ? '探到其它账号 ' + tried.filter((t) => t.mismatch).map((t) => t.mismatch).join('、') + '，但都不是它；'
+            : ''
+        }请确认该 QQ 已登录 SnowLuma 且它的 OneBot HTTP 服务已开启）`
+      : last?.status === 401
+        ? `所有候选 token 都被拒绝（401）。当前账号的 token 可能还没写进 SnowLuma 的 config：请确认 SnowLuma 已登录目标 QQ，且 OneBot HTTP 服务已开启。`
+        : `连不上 OneBot HTTP API（${base}）：${last?.wording ?? last?.status ?? '未知错误'}`
   };
 }
 

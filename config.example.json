@@ -20,7 +20,8 @@
     "silenceWarnMs": 600000,
     "launcherPath": "",
     "homeDir": "",
-    "injectUin": ""
+    "injectUin": "",
+    "agentUin": ""
   },
   "ownerQQ": null,
   "sessionCwd": "",

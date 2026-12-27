@@ -44,14 +44,17 @@ function Write-Log([string]$Message) {
 # Keep only the wanted QQ uin on the 3000/3001 OneBot ports.
 # SnowLuma hooks every logged-in QQ process (hookAutoLoad), and both onebot_<uin>.json
 # files ask for 3000/3001 - whichever account loads first wins. Move non-target uins
-# to 3010/3011 so 3000/3001 always belongs to snowluma.injectUin.
+# to 3010/3011 so 3000/3001 always belongs to snowluma.agentUin (or injectUin when agentUin is empty).
 function Sync-SnowLumaInjection {
   param([string]$Root = $PSScriptRoot)
   $target = '你的QQ号'
   try {
     $cfgPath = Join-Path (Split-Path $Root -Parent) 'config.json'
     $cfg = Get-Content $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($cfg.snowluma -and $cfg.snowluma.injectUin) { $target = [string]$cfg.snowluma.injectUin }
+    if ($cfg.snowluma) {
+      if ($cfg.snowluma.agentUin) { $target = [string]$cfg.snowluma.agentUin }
+      elseif ($cfg.snowluma.injectUin) { $target = [string]$cfg.snowluma.injectUin }
+    }
   } catch {}
   $cfgDir = Join-Path $SnowLumaDir 'config'
   $files = Get-ChildItem $cfgDir -Filter 'onebot_*.json' -ErrorAction SilentlyContinue
@@ -228,7 +231,7 @@ if (-not $SkipSnowLuma) {
       Write-Log 'SnowLuma ready (3000/3001)'
       try {
         $cfgS = Get-Content (Join-Path (Split-Path $PSScriptRoot -Parent) 'config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-        [void](Test-SnowLumaUin -Token ([string]$cfgS.snowluma.accessToken) -Want ([string]$cfgS.snowluma.injectUin))
+        [void](Test-SnowLumaUin -Token ([string]$cfgS.snowluma.accessToken) -Want ([string]$cfgS.snowluma.agentUin))
       } catch {}
     }
   } else { Write-Log ('[warn] SnowLuma not found: ' + $SnowLumaEntry) }

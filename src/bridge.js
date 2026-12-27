@@ -37,7 +37,7 @@ import { readDshImageProvider, readDshProvider, listDshImageChannels, listDshPro
 import { captureScreen, describeImage, SCREEN_DEFAULTS } from './screen-understand.mjs';
 import { COMPUTER_DEFAULTS, captureDesktop, probeScreen, runActions, checkDangerousKeys } from './computer-use.mjs';
 import { openMemoryStore, buildRollingSummary, splitTopics, buildTopicSummary } from './memory-store.mjs';
-import { discoverSnowLumaConnection, persistSnowLumaEndpoint, persistToken } from './snowluma-conn.js';
+import { discoverSnowLumaConnection, persistSnowLumaEndpoint, persistToken, readOneBotTokens } from './snowluma-conn.js';
 import { hardenDir, manualDirCommand } from './state-acl.mjs';
 import { extractForwardIds, forwardIdFromData, sanitizeForwardId, formatForwardResponse } from './forward.js';
 import { resolvePriceTable } from './model-prices.js';
@@ -7457,6 +7457,52 @@ function v2ToolEnabled(flag) {
             });
           }
           sendJson({ pending: list });
+          return;
+        }
+        // ── 锁定 agent 使用的 QQ 号（写 config.json + 热对齐连接） ───────────────
+        if (req.method === 'GET' && url.pathname === '/api/snowluma/agent-uin') {
+          sendJson({
+            agentUin: cfg.snowluma?.agentUin != null ? String(cfg.snowluma.agentUin) : '',
+            injectUin: cfg.snowluma?.injectUin != null ? String(cfg.snowluma.injectUin) : ''
+          });
+          return;
+        }
+        if (req.method === 'POST' && url.pathname === '/api/snowluma/agent-uin') {
+          const body = await readBody();
+          const raw = String(body?.uin ?? '').trim();
+          if (raw && !/^\d{5,12}$/.test(raw)) {
+            sendJson({ ok: false, error: 'QQ 号必须是 5-12 位数字（留空 = 取消锁定）' }, 400);
+            return;
+          }
+          const configFile = path.join(ROOT, 'config.json');
+          const file = readConfigObject(configFile);
+          file.snowluma = { ...(file.snowluma ?? {}) };
+          if (raw) file.snowluma.agentUin = raw;
+          else delete file.snowluma.agentUin;
+          atomicWriteJson(configFile, file);
+          cfg.snowluma = { ...(cfg.snowluma ?? {}) };
+          if (raw) cfg.snowluma.agentUin = raw;
+          else delete cfg.snowluma.agentUin;
+          if (!raw) {
+            log('控制台：已取消 QQ 号锁定（恢复自动发现）');
+            sendJson({ ok: true, agentUin: '', applied: false });
+            return;
+          }
+          const synced = syncLockedUinFromFile();
+          if (!synced.ok) {
+            log(`控制台：已保存锁定 QQ 号 ${raw}，但当前读不到它的 OneBot 配置（${synced.reason}）`);
+            sendJson({ ok: true, agentUin: raw, applied: false, note: '已保存；当前读不到该号配置，等它上线后生效' });
+            return;
+          }
+          try {
+            bot.accessToken = synced.wsToken || undefined;
+            bot.url = synced.wsUrl;
+            bot.close(1000, 'uin-lock');
+            // 等旧连接完全关闭后再连，避免旧 socket 的 close 事件与手动 connect 撞出两条连接
+            setTimeout(() => { try { bot.connect().catch(() => {}); } catch {} }, 300);
+          } catch (error) { log('应用锁号连接失败：' + (error?.message ?? error)); }
+          log(`控制台：已锁定 QQ 号 ${raw}（HTTP ${synced.httpUrl} / WS ${synced.wsUrl}）`);
+          sendJson({ ok: true, agentUin: raw, applied: true, httpUrl: synced.httpUrl, wsUrl: synced.wsUrl });
           return;
         }
         // ── 白名单可视化编辑（写 config.json + 热更新内存） ───────────────────
@@ -19981,10 +20027,44 @@ ${lines.join('\n') || '（无）'}`;
     }
   }
 
+  // ── 锁定 agent 使用的 QQ 号（cfg.snowluma.agentUin）─────────────────────────
+  // 填了之后桥接只连这个号的 OneBot 服务：启动时按该账号的 onebot_<uin>.json 对齐
+  // HTTP/WS 地址与两个 token（config.json 里的旧值可能属于另一个账号），自愈也只用它。
+  function syncLockedUinFromFile() {
+    const lockedRaw = String(cfg.snowluma?.agentUin ?? '').trim();
+    if (!/^\d{5,12}$/.test(lockedRaw)) return { ok: false, reason: 'no-lock' };
+    try {
+      const hit = readOneBotTokens(cfg.snowluma?.homeDir ?? '').find((e) => e.uin === lockedRaw);
+      if (!hit?.http || !hit?.ws) return { ok: false, reason: 'no-config', uin: lockedRaw };
+      const httpUrl = `http://${hit.http.host}:${hit.http.port}`;
+      const wsUrl = `ws://${hit.ws.host}:${hit.ws.port}`;
+      const changed = cfg.snowluma.httpUrl !== httpUrl || cfg.snowluma.wsUrl !== wsUrl
+        || (hit.http.token && cfg.snowluma.accessToken !== hit.http.token);
+      cfg.snowluma.httpUrl = httpUrl;
+      cfg.snowluma.wsUrl = wsUrl;
+      if (hit.http.token) cfg.snowluma.accessToken = hit.http.token;
+      try {
+        persistSnowLumaEndpoint(path.join(ROOT, 'config.json'), {
+          accessToken: hit.http.token || undefined, wsUrl, httpUrl
+        });
+      } catch {}
+      return { ok: true, uin: lockedRaw, httpUrl, wsUrl, wsToken: hit.ws.token || '', changed };
+    } catch (error) {
+      log(`⚠️ 读取锁定 QQ 号 ${lockedRaw} 的 OneBot 配置失败：${error?.message ?? error}`);
+      return { ok: false, reason: 'error', uin: lockedRaw };
+    }
+  }
+  const lockSync = syncLockedUinFromFile();
+  if (lockSync.ok) {
+    log(`🔒 已锁定 QQ 号 ${lockSync.uin}：HTTP ${lockSync.httpUrl} / WS ${lockSync.wsUrl}（启动对齐）`);
+  } else if (lockSync.reason === 'no-config') {
+    log(`⚠️ 已锁定 QQ 号 ${lockSync.uin}，但读不到 onebot_${lockSync.uin}.json；不会切到别的账号`);
+  }
+
   // QQ 侧（SnowLuma OneBot WebSocket 客户端）
   const bot = new SnowLumaWebSocketClient({
     url: cfg.snowluma.wsUrl,
-    accessToken: cfg.snowluma.accessToken || undefined,
+    accessToken: (lockSync.ok ? lockSync.wsToken : '') || cfg.snowluma.accessToken || undefined,
     reconnect: true
   });
 
@@ -20060,6 +20140,13 @@ ${lines.join('\n') || '（无）'}`;
     void pollSnowlumaStatus();
     // 读取机器人昵称（用于社交模式"被提到"识别）；重连后也会刷新
     bot.getLoginInfo().then((login) => {
+      const lockedUin = String(cfg.snowluma?.agentUin ?? '').trim();
+      const loginUin = String(login?.user_id ?? '');
+      if (/^\d{5,12}$/.test(lockedUin) && loginUin && loginUin !== lockedUin) {
+        log(`⚠️ 当前连上的 QQ 号 ${loginUin} 不是锁定的 ${lockedUin}，断开并重新对齐`);
+        try { bot.close(1000, 'uin-mismatch'); } catch {}
+        return;
+      }
       if (login?.nickname) {
         selfNickname = String(login.nickname).toLowerCase();
         log(`机器人昵称: ${login.nickname}`);
@@ -20152,7 +20239,7 @@ ${lines.join('\n') || '（无）'}`;
     if (now - tokenHealAt < 10000) return;   // 节流：close 事件会连续触发
     tokenHealAt = now;
     try {
-      const r = await discoverSnowLumaConnection({ cfg, timeoutMs: 4000 });
+      const r = await discoverSnowLumaConnection({ cfg, timeoutMs: 4000, lockUin: cfg.snowluma?.agentUin });
       if (!r.ok) {
         log(`⚠️ token 自愈失败（${reason}）：${r.error}`);
         return;

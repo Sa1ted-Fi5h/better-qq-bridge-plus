@@ -87,6 +87,41 @@ console.log('## per-account token 解析（用临时目录造多账号场景）'
   }
 }
 
+console.log('## 锁定 QQ 号（lockUin）');
+{
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'sl-lock-'));
+  fs.mkdirSync(path.join(home, 'config'), { recursive: true });
+  const write = (uin, httpToken) => fs.writeFileSync(
+    path.join(home, 'config', `onebot_${uin}.json`),
+    JSON.stringify({ networks: { httpServers: [{ accessToken: httpToken, host: '127.0.0.1', port: 3000 }], wsServers: [{ accessToken: 'ws-' + uin, port: 3001 }] } }),
+    'utf8'
+  );
+  write('111', 'token-aaa');
+  write('222', 'token-bbb');
+  const realFetch = globalThis.fetch;
+  // 两个账号的 token 都有效：不锁时按候选顺序选 111
+  globalThis.fetch = async (url, init) => {
+    const tk = String(init?.headers?.authorization ?? '').replace('Bearer ', '');
+    const uin = tk === 'token-aaa' ? 111 : tk === 'token-bbb' ? 222 : 0;
+    if (!uin) return { ok: false, status: 401, json: async () => ({ status: 'failed' }) };
+    return { ok: true, status: 200, json: async () => ({ status: 'ok', retcode: 0, data: { user_id: uin, nickname: 'u' + uin } }) };
+  };
+  try {
+    const r = await discoverSnowLumaConnection({ cfg: {}, baseUrl: 'http://127.0.0.1:3000', homeDirs: [home], timeoutMs: 500, lockUin: '222' });
+    ok(r.ok === true, '锁定 222 时成功');
+    ok(r.self?.user_id === 222, '连到锁定的账号', String(r.self?.user_id));
+    ok(r.wsToken === 'ws-222', 'WS token 也跟着锁定账号走', String(r.wsToken));
+    ok(r.tried.some((t) => t.mismatch === '111'), '被跳过的 111 记成 mismatch', JSON.stringify(r.tried));
+
+    const bad = await discoverSnowLumaConnection({ cfg: {}, baseUrl: 'http://127.0.0.1:3000', homeDirs: [home], timeoutMs: 500, lockUin: '999' });
+    ok(bad.ok === false, '锁定的号不在线时失败，不会退回别的账号');
+    ok(/999/.test(bad.error) && /111、222/.test(bad.error), '错误里点出锁定号与探到的其它账号', bad.error.slice(0, 80));
+  } finally {
+    globalThis.fetch = realFetch;
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+}
+
 console.log('## token 写回 config.json');
 {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sl-cfg-'));

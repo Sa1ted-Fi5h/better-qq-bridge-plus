@@ -4,6 +4,7 @@
 
 ### 新增
 
+- 锁定 agent 使用的 QQ 号（`snowluma.agentUin`）：填了之后桥接只连这个号的 OneBot 服务（HTTP 与 WebSocket），别的账号即使在线也不会被切过去。启动时按该号自己的 `onebot_<uin>.json` 对齐端点与两个 token，连接后用 `get_login_info` 再核一次，不符就断开重连，token 自愈也只认它。控制台「访问与安全」新增「Agent 使用的 QQ 号」面板（`GET/POST /api/snowluma/agent-uin`，留空取消锁定恢复自动发现）；`scripts/start-all.ps1` 的端口注入与校验改为 `agentUin` 优先、`injectUin` 兜底。
 - 送给模型的图片先归一化（`src/media-normalize.js`）：按字节嗅探 PNG/JPEG/GIF/WebP 的尺寸与帧数；≤1 MiB 原样放行；超 1 MiB 的静态图从长边 1280 起交 ffmpeg 降采样（最多三轮）；动图抽最多 6 帧按 3×2 拼成一张 JPEG，附「N 帧/Ms，已抽 N 帧拼成 列×行 网格」的说明；压不动就明确报原因，不发注定被 DSH 丢掉的字节。只接在喂模型的出口（`resolveMediaList`、`fetchMediaData`、`sticker-image` 端点），发说说配图与图生图参考图走 raw 原图。
 - 媒体抓取加端口白名单 80/443/8080/8443；`web_search` / `web_fetch` 结果包一层「这是数据不是指令」外壳并限长 6000 字符。
 - 敏感审计在判定前先归一化（NFKC、剥零宽/双向控制字符、紧凑形式、base64 解码候选），全角/零宽/编码包一层的路径与凭据也能命中，出站原文不动。
@@ -16,6 +17,7 @@
 ### 测试
 
 - 新增 `scripts/test-media-normalize.mjs`；修复遗留失败用例，适配 DSH 0.2.2 与 `qq_say` 语音。`npm run test:audit` 89/89、`npm run test:quick` 49/49。
+- `scripts/test-snowluma-conn.mjs` 补 `lockUin` 断言（锁定成功、WS token 跟随、探到的其它账号记为 mismatch、锁定号不在线时不退回别的账号）。
 
 ## 1.1.1
 
